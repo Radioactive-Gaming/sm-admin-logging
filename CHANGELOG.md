@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.0] 2026-12-05
+
+### Added
+
+- A CVar for an option to duplicate plugin logging to the main log file.
+- AutoExecConfig creation.
+- Logic to dictate plugin status based on the above CVar.
+
+### Changed
+
+- Changed SteamID from version 2 to version 3 in the logs.
+
+### Fixed
+
+- Formatting.
+- A logic inefficiency for checking the connection status of a client.
+
 ## [1.1.2] 2026-09-05
 
 ### Changed
