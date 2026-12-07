@@ -1,8 +1,8 @@
 /**
  * Admin Logging
  *
- * Intercepts SourceMod admin actions (OnLogAction) and writes them to
- * per-admin daily log files keyed by SteamID64, with optional console/RCON
+ * Intercepts SourceMod admin actions (OnLogAction) and writes them to a
+ * consolidated daily log file (admin_YYYY-MM-DD.log), with optional console/RCON
  * logging, flag filtering, custom log subdirectories, and automated log rotation.
  */
 
@@ -13,11 +13,10 @@
 
 #define MAX_STEAMID64_LENGTH    18
 #define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, TheOGCaptainUndies"
-#define PLUGIN_DESCRIPTION      "Logs admin commands and actions to per-admin daily files."
+#define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file."
 #define PLUGIN_NAME             "Admin logging"
 #define PLUGIN_URL              "https://github.com/Radioactive-Gaming/sm-admin-logging"
 #define PLUGIN_VERSION          "2.0.0"
-
 
 /* ============================================================================
  * ConVars
@@ -36,9 +35,7 @@ ConVar g_cvMinFlags;
 char g_sCurrentDate[16];
 char g_sLogDir[PLATFORM_MAX_PATH];
 char g_sPrevLogDir[PLATFORM_MAX_PATH];
-char g_sConsoleLogPath[PLATFORM_MAX_PATH];
-char g_sAdminSteamID[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];
-char g_sAdminLogPath[MAXPLAYERS + 1][PLATFORM_MAX_PATH];
+char g_sAdminLogPath[PLATFORM_MAX_PATH];
 char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];
 
 int g_iNextMidnight;
@@ -78,26 +75,31 @@ public void OnPluginStart()
         "sm_al_keep_main_log",
         "0",
         "Whether to also log admin actions to the main SourceMod log (1 = Yes, 0 = No).",
-                                   FCVAR_NONE,
-                                   true, 0.0,
-                                   true, 1.0
+        FCVAR_NONE,
+        true,
+        0.0,
+        true,
+        1.0
     );
 
     g_cvMaxLogDays = CreateConVar(
         "sm_al_max_days",
         "30",
         "Delete admin log files older than this many days on boot and midnight rollover (0 = Disable).",
-                                  FCVAR_NONE,
-                                  true, 0.0
+        FCVAR_NONE,
+        true,
+        0.0
     );
 
     g_cvLogConsole = CreateConVar(
         "sm_al_log_console",
         "1",
-        "Whether to log console/RCON actions to a separate daily log file (1 = Yes, 0 = No).",
-                                  FCVAR_NONE,
-                                  true, 0.0,
-                                  true, 1.0
+        "Whether to also log console/RCON actions into the consolidated admin log file (1 = Yes, 0 = No).",
+        FCVAR_NONE,
+        true,
+        0.0,
+        true,
+        1.0
     );
 
     g_cvLogDir = CreateConVar(
@@ -111,7 +113,7 @@ public void OnPluginStart()
         "sm_al_min_flags",
         "",
         "Admin flag letters required to log a player's actions (e.g. 'b' or 'bc'; empty = any admin entry or any flag).",
-                                FCVAR_NONE
+        FCVAR_NONE
     );
 
     /* Initialize cached ConVar values and directory paths */
@@ -129,17 +131,12 @@ public void OnPluginStart()
     AutoExecConfig(true, "admin_logging");
     UpdateDateAndPaths();
 
-    /* Support late-loading while players/admins are already connected */
+    /* Cache SteamID64s for any players already connected on late-load */
     for (int i = 1; i <= MaxClients; i++)
     {
-        if (IsClientConnected(i) && !IsFakeClient(i))
+        if (IsClientConnected(i) && !IsFakeClient(i) && IsClientAuthorized(i))
         {
-            if (IsClientAuthorized(i))
-            {
-                CacheClientAuth64(i);
-            }
-            RunAdminCacheChecks(i);
-            CacheAdminSteamID(i);
+            CacheClientAuth64(i);
         }
     }
 }
@@ -172,31 +169,11 @@ public void OnMapStart()
 
 public void OnClientAuthorized(int client, const char[] auth)
 {
-    /* If Steam auth completed late and this admin was previously logged under "UNKNOWN",
-     * upgrade their cached ID and log file path to their real SteamID64. */
-    if (CacheClientAuth64(client) && StrEqual(g_sAdminSteamID[client], "UNKNOWN"))
-    {
-        CacheAdminSteamID(client);
-    }
-}
-
-public void OnClientPostAdminCheck(int client)
-{
-    CacheAdminSteamID(client);
-}
-
-public void OnRebuildAdminCache(AdminCachePart part)
-{
-    if (part == AdminCache_Admins || part == AdminCache_Groups)
-    {
-        RefreshAllAdminCaches();
-    }
+    CacheClientAuth64(client);
 }
 
 public void OnClientDisconnect_Post(int client)
 {
-    g_sAdminSteamID[client][0] = '\0';
-    g_sAdminLogPath[client][0] = '\0';
     g_sClientAuth64[client][0] = '\0';
 }
 
@@ -217,7 +194,6 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     else if (convar == g_cvMinFlags)
     {
         UpdateMinFlags();
-        RefreshAllAdminCaches();
     }
     else if (convar == g_cvLogDir)
     {
@@ -229,7 +205,7 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
         }
 
         UpdateLogDirectory();
-        RebuildAllLogPaths();
+        RebuildAdminLogPath();
 
         if (g_bConfigsExecuted && g_sPrevLogDir[0] != '\0' && !StrEqual(g_sPrevLogDir, g_sLogDir))
         {
@@ -275,27 +251,8 @@ void UpdateMinFlags()
 }
 
 /* ============================================================================
- * Admin & SteamID64 Caching
+ * SteamID64 & Admin Eligibility Helpers
  * ============================================================================ */
-
-/**
- * Re-evaluates admin eligibility and log paths for all connected clients.
- */
-void RefreshAllAdminCaches()
-{
-    for (int i = 1; i <= MaxClients; i++)
-    {
-        if (IsClientConnected(i) && !IsFakeClient(i))
-        {
-            CacheAdminSteamID(i);
-        }
-        else
-        {
-            g_sAdminSteamID[i][0] = '\0';
-            g_sAdminLogPath[i][0] = '\0';
-        }
-    }
-}
 
 /**
  * Caches a client's 64-bit SteamID if not already stored.
@@ -335,41 +292,6 @@ bool IsClientLoggableAdmin(int client)
     }
 
     return (GetUserAdmin(client) != INVALID_ADMIN_ID || flags != 0);
-}
-
-/**
- * Populates g_sAdminSteamID and builds g_sAdminLogPath for a qualifying admin.
- * Clears cached entries if the client is not a loggable admin.
- *
- * @param client    Client index.
- */
-void CacheAdminSteamID(int client)
-{
-    if (IsFakeClient(client) || !IsClientLoggableAdmin(client))
-    {
-        g_sAdminSteamID[client][0] = '\0';
-        g_sAdminLogPath[client][0] = '\0';
-        return;
-    }
-
-    if (CacheClientAuth64(client))
-    {
-        strcopy(g_sAdminSteamID[client], sizeof(g_sAdminSteamID[]), g_sClientAuth64[client]);
-    }
-    else
-    {
-        strcopy(g_sAdminSteamID[client], sizeof(g_sAdminSteamID[]), "UNKNOWN");
-    }
-
-    BuildPath(
-        Path_SM,
-        g_sAdminLogPath[client],
-        sizeof(g_sAdminLogPath[]),
-              "%s/admin_%s_%s.log",
-              g_sLogDir,
-              g_sAdminSteamID[client],
-              g_sCurrentDate
-    );
 }
 
 /* ============================================================================
@@ -493,40 +415,24 @@ bool EnsureLogDirectory(const char[] relDir)
 }
 
 /**
- * Rebuilds cached console and per-admin file paths using the active directory and date.
+ * Rebuilds the cached consolidated daily log file path.
  */
-void RebuildAllLogPaths()
+void RebuildAdminLogPath()
 {
     BuildPath(
         Path_SM,
-        g_sConsoleLogPath,
-        sizeof(g_sConsoleLogPath),
-              "%s/admin_CONSOLE_%s.log",
+        g_sAdminLogPath,
+        sizeof(g_sAdminLogPath),
+              "%s/admin_%s.log",
               g_sLogDir,
               g_sCurrentDate
     );
-
-    for (int i = 1; i <= MaxClients; i++)
-    {
-        if (g_sAdminSteamID[i][0] != '\0')
-        {
-            BuildPath(
-                Path_SM,
-                g_sAdminLogPath[i],
-                sizeof(g_sAdminLogPath[]),
-                      "%s/admin_%s_%s.log",
-                      g_sLogDir,
-                      g_sAdminSteamID[i],
-                      g_sCurrentDate
-            );
-        }
-    }
 }
 
 /**
  * Updates g_sCurrentDate and schedules the next date check (capped at 1 hour to
  * stay resilient against Daylight Saving Time transitions). When the calendar
- * date rolls over, rebuilds all log paths and purges expired log files.
+ * date rolls over, rebuilds the log path and purges expired log files.
  */
 void UpdateDateAndPaths()
 {
@@ -553,7 +459,7 @@ void UpdateDateAndPaths()
             EnsureLogDirectory(g_sLogDir);
         }
 
-        RebuildAllLogPaths();
+        RebuildAdminLogPath();
 
         if (g_bConfigsExecuted)
         {
@@ -622,17 +528,16 @@ void CleanOldLogsInDir(const char[] relDir, int now)
  * ============================================================================ */
 
 /**
- * Formats and writes a single admin log entry to disk, appending target name
- * and SteamID64 if a distinct target was passed and is not already in message.
+ * Formats and writes a single admin log entry to the consolidated daily file,
+ * appending executor and target SteamID64 details only if absent from the message.
  *
- * @param logPath   Destination log file path.
  * @param source    Handle of the plugin or extension triggering the action.
  * @param ident     Source identity type.
  * @param client    Client index executing the action (0 for console/RCON).
  * @param target    Target client index (0 if none).
  * @param message   Formatted action description.
  */
-void WriteAdminLog(const char[] logPath, Handle source, Identity ident, int client, int target, const char[] message)
+void WriteAdminLog(Handle source, Identity ident, int client, int target, const char[] message)
 {
     char logtag[PLATFORM_MAX_PATH];
     if (ident == Identity_Plugin)
@@ -644,16 +549,43 @@ void WriteAdminLog(const char[] logPath, Handle source, Identity ident, int clie
         strcopy(logtag, sizeof(logtag), "SM");
     }
 
+    char executorPrefix[72];
+    if (client == 0)
+    {
+        bool hasConsole = (StrContains(message, "Console", false) != -1);
+        if (!hasConsole)
+        {
+            strcopy(executorPrefix, sizeof(executorPrefix), " [CONSOLE]");
+        }
+    }
+    else
+    {
+        CacheClientAuth64(client);
+        bool hasExecSteam64 = (g_sClientAuth64[client][0] != '\0' && StrContains(message, g_sClientAuth64[client]) != -1);
+
+        if (!hasExecSteam64)
+        {
+            FormatEx(
+                executorPrefix,
+                sizeof(executorPrefix),
+                     " [%N <%s>]",
+                     client,
+                     (g_sClientAuth64[client][0] != '\0') ? g_sClientAuth64[client] : "UNKNOWN"
+            );
+        }
+    }
+
     if (target > 0 && target <= MaxClients && target != client && IsClientConnected(target))
     {
-        bool hasSteam64 = (g_sClientAuth64[target][0] != '\0' && StrContains(message, g_sClientAuth64[target]) != -1);
+        bool hasTargetSteam64 = (g_sClientAuth64[target][0] != '\0' && StrContains(message, g_sClientAuth64[target]) != -1);
 
-        if (!hasSteam64)
+        if (!hasTargetSteam64)
         {
             LogToFileEx(
-                logPath,
-                "[%s] %s (Target: %N <%s>)",
+                g_sAdminLogPath,
+                "[%s]%s %s (Target: %N <%s>)",
                         logtag,
+                        executorPrefix,
                         message,
                         target,
                         (g_sClientAuth64[target][0] != '\0') ? g_sClientAuth64[target] : "BOT"
@@ -662,7 +594,7 @@ void WriteAdminLog(const char[] logPath, Handle source, Identity ident, int clie
         }
     }
 
-    LogToFileEx(logPath, "[%s] %s", logtag, message);
+    LogToFileEx(g_sAdminLogPath, "[%s]%s %s", logtag, executorPrefix, message);
 }
 
 public Action OnLogAction(Handle source, Identity ident, int client, int target, const char[] message)
@@ -678,37 +610,19 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
         UpdateDateAndPaths();
     }
 
-    /* Console / RCON actions */
     if (client == 0)
     {
         if (!g_bLogConsole)
         {
             return Plugin_Continue;
         }
-
-        WriteAdminLog(g_sConsoleLogPath, source, ident, client, target, message);
-        return g_bKeepMainLog ? Plugin_Continue : Plugin_Handled;
     }
-
-    if (IsFakeClient(client))
+    else if (IsFakeClient(client) || !IsClientLoggableAdmin(client))
     {
         return Plugin_Continue;
     }
 
-    /* Re-verify live eligibility so dynamic flag grants and revocations take effect immediately */
-    if (!IsClientLoggableAdmin(client))
-    {
-        g_sAdminSteamID[client][0] = '\0';
-        g_sAdminLogPath[client][0] = '\0';
-        return Plugin_Continue;
-    }
-
-    if (g_sAdminLogPath[client][0] == '\0')
-    {
-        CacheAdminSteamID(client);
-    }
-
-    WriteAdminLog(g_sAdminLogPath[client], source, ident, client, target, message);
+    WriteAdminLog(source, ident, client, target, message);
 
     return g_bKeepMainLog ? Plugin_Continue : Plugin_Handled;
 }
