@@ -19,7 +19,7 @@ int g_iNextMidnight;
 public Plugin myinfo =
 {
     name = "Admin logging",
-    author = "X8ETr1x, TheOGCaptainUndies",
+    author = "vIr-Dan, Foxhound27, X8ETr1x, TheOGCaptainUndies",
     description = "Logs admin commands and action to a file.",
     version = PLUGIN_VERSION,
     url = "https://github.com/Radioactive-Gaming/sm-admin-logging"
