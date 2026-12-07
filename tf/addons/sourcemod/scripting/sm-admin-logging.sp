@@ -227,6 +227,7 @@ void UpdateMinFlags()
     if (flagStr[0] == '\0')
     {
         g_iMinFlags = 0;
+
         return;
     }
 
@@ -237,6 +238,7 @@ void UpdateMinFlags()
         if (!FindFlagByChar(flagStr[i], flag))
         {
             LogError("Invalid admin flag character '%c' in sm_al_min_flags ('%s'). Ignoring invalid characters.", flagStr[i], flagStr);
+
             continue;
         }
         parsedFlags |= FlagToBit(flag);
@@ -316,6 +318,7 @@ bool HasInvalidFolderChars(const char[] segment)
             }
         }
     }
+
     return false;
 }
 
@@ -347,6 +350,7 @@ void UpdateLogDirectory()
         if (StrContains(segments[i], "..") != -1 || HasInvalidFolderChars(segments[i]))
         {
             cleanDir[0] = '\0';
+
             break;
         }
 
@@ -398,6 +402,7 @@ bool EnsureLogDirectory(const char[] relDir)
         if (fullPath[i] == '/')
         {
             fullPath[i] = '\0';
+
             if (!DirExists(fullPath) && !CreateDirectory(fullPath, 509)) /* 0775 permissions */
             {
                 return false;
@@ -423,9 +428,9 @@ void RebuildAdminLogPath()
         Path_SM,
         g_sAdminLogPath,
         sizeof(g_sAdminLogPath),
-              "%s/admin_%s.log",
-              g_sLogDir,
-              g_sCurrentDate
+        "%s/admin_%s.log",
+        g_sLogDir,
+        g_sCurrentDate
     );
 }
 
@@ -508,11 +513,13 @@ void CleanOldLogsInDir(const char[] relDir, int now)
         }
 
         int len = strlen(filename);
+
         if (len > 10 && strncmp(filename, "admin_", 6) == 0 && strcmp(filename[len - 4], ".log") == 0)
         {
             strcopy(filepath[dirLen], sizeof(filepath) - dirLen, filename);
 
             int lastModified = GetFileTime(filepath, FileTime_LastChange);
+
             if (lastModified != -1 && lastModified < cutoffTime)
             {
                 DeleteFile(filepath);
@@ -550,6 +557,7 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
     }
 
     char executorPrefix[72];
+
     if (client == 0)
     {
         bool hasConsole = (StrContains(message, "Console", false) != -1);
@@ -568,9 +576,9 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
             FormatEx(
                 executorPrefix,
                 sizeof(executorPrefix),
-                     " [%N <%s>]",
-                     client,
-                     (g_sClientAuth64[client][0] != '\0') ? g_sClientAuth64[client] : "UNKNOWN"
+                " [%N <%s>]",
+                client,
+                (g_sClientAuth64[client][0] != '\0') ? g_sClientAuth64[client] : "UNKNOWN"
             );
         }
     }
@@ -584,12 +592,13 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
             LogToFileEx(
                 g_sAdminLogPath,
                 "[%s]%s %s (Target: %N <%s>)",
-                        logtag,
-                        executorPrefix,
-                        message,
-                        target,
-                        (g_sClientAuth64[target][0] != '\0') ? g_sClientAuth64[target] : "BOT"
+                logtag,
+                executorPrefix,
+                message,
+                target,
+                (g_sClientAuth64[target][0] != '\0') ? g_sClientAuth64[target] : "BOT"
             );
+
             return;
         }
     }
