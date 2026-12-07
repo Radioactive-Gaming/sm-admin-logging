@@ -128,7 +128,7 @@ public void OnPluginStart()
     g_cvLogDir.AddChangeHook(OnConVarChanged);
     g_cvMinFlags.AddChangeHook(OnConVarChanged);
 
-    AutoExecConfig(true, "admin_logging");
+    AutoExecConfig(true, "sm-admin-logging");
     UpdateDateAndPaths();
 
     /* Cache SteamID64s for any players already connected on late-load */
