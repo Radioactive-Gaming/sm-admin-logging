@@ -15,7 +15,7 @@
 #define MAX_STEAMID2_LENGTH     24
 #define MAX_STEAMID3_LENGTH     24
 #define MAX_STEAMID64_LENGTH    18
-#define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, TheOGCaptainUndies"
+#define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, Bulrindw, TheOGCaptainUndies"
 #define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file."
 #define PLUGIN_NAME             "Admin logging"
 #define PLUGIN_URL              "https://github.com/Radioactive-Gaming/sm-admin-logging"
@@ -110,8 +110,8 @@ public void OnPluginStart()
         true,
         0.0,
         true,
-        30.0
-);
+        365.0
+    );
 
     g_cvLogConsole = CreateConVar(
         "sm_al_log_console",
@@ -412,7 +412,13 @@ bool CacheClientAuth(int client)
 
     if (g_sClientName[client][0] == '\0' && IsClientConnected(client))
     {
-        GetClientName(client, g_sClientName[client], sizeof(g_sClientName[]));
+        char name[MAX_NAME_LENGTH];
+        GetClientName(client, name, sizeof(name));
+
+        if (name[0] != '\0' && !StrEqual(name, "unconnected"))
+        {
+            strcopy(g_sClientName[client], sizeof(g_sClientName[]), name);
+        }
     }
 
     if (g_sClientAuth64[client][0] != '\0')
@@ -654,9 +660,9 @@ void RebuildAdminLogPath()
         Path_SM,
         g_sAdminLogPath,
         sizeof(g_sAdminLogPath),
-              "%s/admin_%s.log",
-              g_sLogDir,
-              g_sCurrentDate
+        "%s/admin_%s.log",
+        g_sLogDir,
+        g_sCurrentDate
     );
 }
 
@@ -743,6 +749,11 @@ void CleanOldLogsInDir(const char[] relDir, int now)
         {
             strcopy(filepath[dirLen], sizeof(filepath) - dirLen, filename);
 
+            if (StrEqual(filepath, g_sAdminLogPath))
+            {
+                continue;
+            }
+
             int lastModified = GetFileTime(filepath, FileTime_LastChange);
 
             if (lastModified != -1 && lastModified < cutoffTime)
@@ -768,8 +779,9 @@ void CleanOldLogsInDir(const char[] relDir, int now)
  * @param client    Client index executing the action (0 for console/RCON).
  * @param target    Target client index (0 if none).
  * @param message   Formatted action description.
+ * @return          True if the log entry was written successfully, false otherwise.
  */
-void WriteAdminLog(Handle source, Identity ident, int client, int target, const char[] message)
+bool WriteAdminLog(Handle source, Identity ident, int client, int target, const char[] message)
 {
     char logtag[PLATFORM_MAX_PATH];
     ResolvePluginTag(source, ident, logtag, sizeof(logtag));
@@ -812,9 +824,9 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
             FormatEx(
                 executorPrefix,
                 sizeof(executorPrefix),
-                     " [%s <%s>]",
-                     clientName,
-                     (g_sClientAuth64[client][0] != '\0') ? g_sClientAuth64[client] : "UNKNOWN"
+                " [%s <%s>]",
+                clientName,
+                (g_sClientAuth64[client][0] != '\0') ? g_sClientAuth64[client] : "UNKNOWN"
             );
         }
     }
@@ -863,20 +875,18 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
                 strcopy(targetAuth, sizeof(targetAuth), "UNKNOWN");
             }
 
-            WriteLogLine(
+            return WriteLogLine(
                 "[%s]%s %s (Target: %s <%s>)",
-                         logtag,
-                         executorPrefix,
-                         message,
-                         targetName,
-                         targetAuth
+                logtag,
+                executorPrefix,
+                message,
+                targetName,
+                targetAuth
             );
-
-            return;
         }
     }
 
-    WriteLogLine("[%s]%s %s", logtag, executorPrefix, message);
+    return WriteLogLine("[%s]%s %s", logtag, executorPrefix, message);
 }
 
 /**
@@ -935,10 +945,11 @@ void CloseAdminLogFile()
  *
  * @param format    Formatting rules string.
  * @param ...       Variable number of format parameters.
+ * @return          True if the line was written to a custom log file, false otherwise.
  */
-void WriteLogLine(const char[] format, any ...)
+bool WriteLogLine(const char[] format, any ...)
 {
-    char line[1056];
+    char line[2048];
     FormatTime(line, sizeof(line), "L %m/%d/%Y - %H:%M:%S: ");
     int len = strlen(line);
     VFormat(line[len], sizeof(line) - len, format, 2);
@@ -952,12 +963,17 @@ void WriteLogLine(const char[] format, any ...)
     {
         g_hAdminLogFile.WriteLine("%s", line);
         g_bLogDirty = true;
+        return true;
     }
-    else
+
+    if (g_sAdminLogPath[0] != '\0')
     {
-        /* Fallback if file handle could not be opened (LogToFileEx prepends its own timestamp) */
+        /* Fallback if persistent file handle could not be opened (LogToFileEx prepends its own timestamp) */
         LogToFileEx(g_sAdminLogPath, "%s", line[len]);
+        return FileExists(g_sAdminLogPath);
     }
+
+    return false;
 }
 
 /**
@@ -996,7 +1012,10 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
         return Plugin_Continue;
     }
 
-    WriteAdminLog(source, ident, client, target, message);
+    if (!WriteAdminLog(source, ident, client, target, message))
+    {
+        return Plugin_Continue;
+    }
 
     return g_bKeepMainLog ? Plugin_Continue : Plugin_Handled;
 }
