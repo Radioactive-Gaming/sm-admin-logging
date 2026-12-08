@@ -4,6 +4,7 @@
  * Intercepts SourceMod admin actions (OnLogAction) and writes them to a
  * consolidated daily log file (admin_YYYY-MM-DD.log), with optional console/RCON
  * logging, flag filtering, custom log subdirectories, and automated log rotation.
+ *
  */
 
 #pragma semicolon 1
@@ -24,40 +25,40 @@
  * ConVars
  * ============================================================================ */
 
-ConVar g_cvKeepMainLog;
-ConVar g_cvMaxLogDays;
-ConVar g_cvLogConsole;
-ConVar g_cvLogDir;
-ConVar g_cvMinFlags;
+ConVar g_cvKeepMainLog; /**< Whether to mirror admin actions to the main SourceMod log. */
+ConVar g_cvMaxLogDays;  /**< Maximum retention age in days for daily admin log files. */
+ConVar g_cvLogConsole;  /**< Whether to include console and RCON actions in the admin log. */
+ConVar g_cvLogDir;      /**< Target directory relative to addons/sourcemod/ for log files. */
+ConVar g_cvMinFlags;    /**< Minimum admin flag letters required to log a player's actions. */
 
 /* ============================================================================
  * Globals
  * ============================================================================ */
 
-bool g_bConfigsExecuted;
-bool g_bKeepMainLog;
-bool g_bLogConsole;
-bool g_bLogDirty;
+bool g_bConfigsExecuted; /**< True once initial cfg/sourcemod/ config execution completes. */
+bool g_bKeepMainLog;     /**< Cached boolean state of sm_al_keep_main_log. */
+bool g_bLogConsole;      /**< Cached boolean state of sm_al_log_console. */
+bool g_bLogDirty;        /**< True when buffered writes are pending disk flush. */
 
-char g_sAdminLogPath[PLATFORM_MAX_PATH];
-char g_sClientAuth2Suffix[MAXPLAYERS + 1][MAX_STEAMID2_LENGTH];
-char g_sClientAuth3[MAXPLAYERS + 1][MAX_STEAMID3_LENGTH];
-char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];
-char g_sClientName[MAXPLAYERS + 1][MAX_NAME_LENGTH];
-char g_sCurrentDate[16];
-char g_sLogDir[PLATFORM_MAX_PATH];
-char g_sPrevLogDir[PLATFORM_MAX_PATH];
+char g_sAdminLogPath[PLATFORM_MAX_PATH];                        /**< Full resolved path to the active daily log file. */
+char g_sClientAuth2[MAXPLAYERS + 1][MAX_STEAMID2_LENGTH];       /**< Cached SteamID2 string per client slot. */
+char g_sClientAuth3[MAXPLAYERS + 1][MAX_STEAMID3_LENGTH];       /**< Cached SteamID3 string per client slot. */
+char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];     /**< Cached 64-bit SteamID string per client slot. */
+char g_sClientName[MAXPLAYERS + 1][MAX_NAME_LENGTH];            /**< Cached display name per client slot. */
+char g_sCurrentDate[16];                                        /**< Active calendar date formatted as YYYY-MM-DD. */
+char g_sLogDir[PLATFORM_MAX_PATH];                              /**< Sanitized log directory relative to addons/sourcemod/. */
+char g_sPrevLogDir[PLATFORM_MAX_PATH];                          /**< Previous log directory preserved for retention cleanup. */
 
-File g_hAdminLogFile;
+File g_hAdminLogFile; /**< Persistent file handle for the active daily admin log. */
 
-Handle g_hFlushTimer;
+Handle g_hFlushTimer; /**< Repeating timer handle that flushes buffered log writes. */
 
-int g_iMaxLogDays;
-int g_iMinFlags;
-int g_iNextMidnight;
-int g_iSmRootLen;
+int g_iMaxLogDays;   /**< Cached integer value of sm_al_max_days. */
+int g_iMinFlags;     /**< Parsed admin flag bitmask from sm_al_min_flags. */
+int g_iNextMidnight; /**< Unix timestamp of the next scheduled date rollover check. */
+int g_iSmRootLen;    /**< Character length of the resolved addons/sourcemod/ root path. */
 
-StringMap g_smPluginNames;
+StringMap g_smPluginNames; /**< Cache mapping plugin handle hex strings to filenames. */
 
 /* ============================================================================
  * Plugin Metadata
@@ -79,7 +80,7 @@ public Plugin myinfo =
 /**
  * Called when the plugin is fully initialized and all known external plugins
  * are loaded. Registers ConVars, hooks change events, initializes paths, and
- * caches SteamID64s for any already-connected clients.
+ * caches SteamIDs for any already-connected clients.
  */
 public void OnPluginStart()
 {
@@ -110,7 +111,7 @@ public void OnPluginStart()
         0.0,
         true,
         30.0
-    );
+);
 
     g_cvLogConsole = CreateConVar(
         "sm_al_log_console",
@@ -144,6 +145,7 @@ public void OnPluginStart()
     g_bLogConsole   = g_cvLogConsole.BoolValue;
     g_iMaxLogDays   = g_cvMaxLogDays.IntValue;
     g_smPluginNames = new StringMap();
+
     UpdateMinFlags();
     UpdateLogDirectory();
 
@@ -160,7 +162,7 @@ public void OnPluginStart()
     AutoExecConfig(true, "sm-admin-logging");
     UpdateDateAndPaths();
 
-    /* Cache SteamID64s for any players already connected on late-load */
+    /* Cache SteamIDs for any players already connected on late-load */
     for (int i = 1; i <= MaxClients; i++)
     {
         if (IsClientConnected(i) && !IsFakeClient(i) && IsClientAuthorized(i))
@@ -210,8 +212,19 @@ public void OnMapStart()
 }
 
 /**
- * Called when a client receives a SteamID. Clears any stale cached ID for the
- * slot and stores the newly authorized client's 64-bit SteamID.
+ * Called when a client first connects to the server. Clears any stale cached
+ * SteamIDs and display name left behind by the previous occupant of the slot.
+ *
+ * @param client    Client index.
+ */
+public void OnClientConnected(int client)
+{
+    ClearClientAuth(client);
+}
+
+/**
+ * Called when a client receives a SteamID. Clears any stale cached data for
+ * the slot and stores the newly authorized client's SteamIDs.
  *
  * @param client    Client index.
  * @param auth      Client Steam2/Steam3 authentication string.
@@ -223,13 +236,17 @@ public void OnClientAuthorized(int client, const char[] auth)
 }
 
 /**
- * Called after a client has disconnected. Clears their cached SteamID64.
+ * Called when a client enters the game. Refreshes their cached display name
+ * once userinfo replication is complete.
  *
  * @param client    Client index.
  */
-public void OnClientDisconnect_Post(int client)
+public void OnClientPutInServer(int client)
 {
-    ClearClientAuth(client);
+    if (!IsFakeClient(client))
+    {
+        GetClientName(client, g_sClientName[client], sizeof(g_sClientName[]));
+    }
 }
 
 /**
@@ -333,7 +350,6 @@ void UpdateMinFlags()
     if (flagStr[0] == '\0')
     {
         g_iMinFlags = 0;
-
         return;
     }
 
@@ -344,7 +360,6 @@ void UpdateMinFlags()
         if (!FindFlagByChar(flagStr[i], flag))
         {
             LogError("Invalid admin flag character '%c' in sm_al_min_flags ('%s'). Ignoring invalid characters.", flagStr[i], flagStr);
-
             continue;
         }
         parsedFlags |= FlagToBit(flag);
@@ -360,8 +375,8 @@ void UpdateMinFlags()
 }
 
 /**
- * Event callback invoked when a player changes their in-game name. Updates
- * the cached display name for the client slot.
+ * Event callback invoked when a player changes their in-game name.
+ * Updates the cached display name for the client slot.
  *
  * @param event         Handle to the player_changename event.
  * @param name          Event name string.
@@ -377,13 +392,12 @@ public void Event_PlayerChangeName(Event event, const char[] name, bool dontBroa
     }
 }
 
-
 /* ============================================================================
  * SteamID64 & Admin Eligibility Helpers
  * ============================================================================ */
 
 /**
- * Caches a client's SteamID64, SteamID3, and SteamID2 account suffix if not
+ * Caches a client's SteamID64, SteamID3, SteamID2, and display name if not
  * already stored.
  *
  * @param client    Client index.
@@ -418,8 +432,7 @@ bool CacheClientAuth(int client)
         && strncmp(auth2, "STEAM_", 6) == 0
         && strlen(auth2) > 8)
     {
-        /* Store 'X:Y' from 'STEAM_0:X:Y' to match both STEAM_0: and STEAM_1: prefixes */
-        strcopy(g_sClientAuth2Suffix[client], sizeof(g_sClientAuth2Suffix[]), auth2[8]);
+        strcopy(g_sClientAuth2[client], sizeof(g_sClientAuth2[]), auth2);
     }
 
     return true;
@@ -445,25 +458,38 @@ bool MessageHasClientAuth(int client, const char[] message)
         return true;
     }
 
-    if (g_sClientAuth2Suffix[client][0] != '\0' && StrContains(message, g_sClientAuth2Suffix[client]) != -1)
+    if (g_sClientAuth2[client][0] != '\0')
     {
-        return true;
+        if (StrContains(message, g_sClientAuth2[client]) != -1)
+        {
+            return true;
+        }
+
+        /* Also check the alternate universe digit (STEAM_0: vs STEAM_1:) */
+        char altAuth2[MAX_STEAMID2_LENGTH];
+        strcopy(altAuth2, sizeof(altAuth2), g_sClientAuth2[client]);
+        altAuth2[6] = (altAuth2[6] == '0') ? '1' : '0';
+
+        if (StrContains(message, altAuth2) != -1)
+        {
+            return true;
+        }
     }
 
     return false;
 }
 
 /**
- * Clears all cached SteamID strings for a client slot.
+ * Clears all cached SteamID strings and display name for a client slot.
  *
  * @param client    Client index.
  */
 void ClearClientAuth(int client)
 {
-    g_sClientAuth64[client][0]      = '\0';
-    g_sClientAuth3[client][0]       = '\0';
-    g_sClientAuth2Suffix[client][0] = '\0';
-    g_sClientName[client][0] = '\0';
+    g_sClientAuth64[client][0] = '\0';
+    g_sClientAuth3[client][0]  = '\0';
+    g_sClientAuth2[client][0]  = '\0';
+    g_sClientName[client][0]   = '\0';
 }
 
 /**
@@ -536,10 +562,10 @@ void UpdateLogDirectory()
         {
             continue;
         }
+
         if (StrContains(segments[i], "..") != -1 || HasInvalidFolderChars(segments[i]))
         {
             cleanDir[0] = '\0';
-
             break;
         }
 
@@ -547,6 +573,7 @@ void UpdateLogDirectory()
         {
             cleanDir[outLen++] = '/';
         }
+
         outLen += strcopy(cleanDir[outLen], sizeof(cleanDir) - outLen, segments[i]);
     }
 
@@ -602,6 +629,7 @@ bool EnsureLogDirectory(const char[] relDir)
             {
                 return false;
             }
+
             fullPath[i] = origSep;
         }
     }
@@ -626,9 +654,9 @@ void RebuildAdminLogPath()
         Path_SM,
         g_sAdminLogPath,
         sizeof(g_sAdminLogPath),
-        "%s/admin_%s.log",
-        g_sLogDir,
-        g_sCurrentDate
+              "%s/admin_%s.log",
+              g_sLogDir,
+              g_sCurrentDate
     );
 }
 
@@ -746,7 +774,7 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
     char logtag[PLATFORM_MAX_PATH];
     ResolvePluginTag(source, ident, logtag, sizeof(logtag));
 
-    char executorPrefix[72];
+    char executorPrefix[MAX_NAME_LENGTH + 32];
 
     if (client == 0)
     {
@@ -784,9 +812,9 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
             FormatEx(
                 executorPrefix,
                 sizeof(executorPrefix),
-                " [%s <%s>]",
-                clientName,
-                (g_sClientAuth64[client][0] != '\0') ? g_sClientAuth64[client] : "UNKNOWN"
+                     " [%s <%s>]",
+                     clientName,
+                     (g_sClientAuth64[client][0] != '\0') ? g_sClientAuth64[client] : "UNKNOWN"
             );
         }
     }
@@ -837,11 +865,11 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
 
             WriteLogLine(
                 "[%s]%s %s (Target: %s <%s>)",
-                logtag,
-                executorPrefix,
-                message,
-                targetName,
-                targetAuth
+                         logtag,
+                         executorPrefix,
+                         message,
+                         targetName,
+                         targetAuth
             );
 
             return;
@@ -896,6 +924,7 @@ void CloseAdminLogFile()
             g_hAdminLogFile.Flush();
             g_bLogDirty = false;
         }
+
         delete g_hAdminLogFile;
     }
 }
@@ -910,7 +939,8 @@ void CloseAdminLogFile()
 void WriteLogLine(const char[] format, any ...)
 {
     char line[1056];
-    int len = FormatTime(line, sizeof(line), "L %m/%d/%Y - %H:%M:%S: ");
+    FormatTime(line, sizeof(line), "L %m/%d/%Y - %H:%M:%S: ");
+    int len = strlen(line);
     VFormat(line[len], sizeof(line) - len, format, 2);
 
     if (g_hAdminLogFile == null && g_sAdminLogPath[0] != '\0')
