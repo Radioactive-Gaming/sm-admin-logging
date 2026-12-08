@@ -32,18 +32,24 @@ ConVar g_cvMinFlags;
  * Globals
  * ============================================================================ */
 
+bool g_bKeepMainLog;
+bool g_bLogConsole;
+bool g_bConfigsExecuted;
+
 char g_sCurrentDate[16];
 char g_sLogDir[PLATFORM_MAX_PATH];
 char g_sPrevLogDir[PLATFORM_MAX_PATH];
 char g_sAdminLogPath[PLATFORM_MAX_PATH];
 char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];
 
+File g_hAdminLogFile;
+
+Handle g_hFlushTimer;
+
 int g_iNextMidnight;
 int g_iMinFlags;
 
-bool g_bKeepMainLog;
-bool g_bLogConsole;
-bool g_bConfigsExecuted;
+StringMap g_smPluginNames;
 
 /* ============================================================================
  * Plugin Metadata
@@ -62,6 +68,11 @@ public Plugin myinfo =
  * Global Forwards
  * ============================================================================ */
 
+/**
+ * Called when the plugin is fully initialized and all known external plugins
+ * are loaded. Registers ConVars, hooks change events, initializes paths, and
+ * caches SteamID64s for any already-connected clients.
+ */
 public void OnPluginStart()
 {
     CreateConVar(
@@ -119,8 +130,9 @@ public void OnPluginStart()
     );
 
     /* Initialize cached ConVar values and directory paths */
-    g_bKeepMainLog = g_cvKeepMainLog.BoolValue;
-    g_bLogConsole  = g_cvLogConsole.BoolValue;
+    g_bKeepMainLog  = g_cvKeepMainLog.BoolValue;
+    g_bLogConsole   = g_cvLogConsole.BoolValue;
+    g_smPluginNames = new StringMap();
     UpdateMinFlags();
     UpdateLogDirectory();
 
@@ -143,9 +155,13 @@ public void OnPluginStart()
     }
 }
 
+/**
+ * Called when the map has loaded and all plugin configuration files have
+ * been executed. Performs initial expired log cleanup and starts the flush timer.
+ */
 public void OnConfigsExecuted()
 {
-    /* Defer initial log cleanup until cfg/sourcemod/admin_logging.cfg has loaded
+    /* Defer initial log cleanup until cfg/sourcemod/sm-admin-logging.cfg has loaded
      * so custom sm_al_max_days and sm_al_log_dir settings are respected on boot. */
     if (!g_bConfigsExecuted)
     {
@@ -159,8 +175,17 @@ public void OnConfigsExecuted()
             CleanOldLogsInDir(g_sPrevLogDir, now);
         }
     }
+
+    if (g_hFlushTimer == null)
+    {
+        g_hFlushTimer = CreateTimer(5.0, Timer_FlushAdminLog, _, TIMER_REPEAT);
+    }
 }
 
+/**
+ * Called when the map starts. Checks whether the calendar date has rolled
+ * past midnight and updates the active log file path if needed.
+ */
 public void OnMapStart()
 {
     if (GetTime() >= g_iNextMidnight)
@@ -169,21 +194,67 @@ public void OnMapStart()
     }
 }
 
+/**
+ * Called when a client receives a SteamID. Clears any stale cached ID for the
+ * slot and stores the newly authorized client's 64-bit SteamID.
+ *
+ * @param client    Client index.
+ * @param auth      Client Steam2/Steam3 authentication string.
+ */
 public void OnClientAuthorized(int client, const char[] auth)
 {
     g_sClientAuth64[client][0] = '\0';
     CacheClientAuth64(client);
 }
 
+/**
+ * Called after a client has disconnected. Clears their cached SteamID64.
+ *
+ * @param client    Client index.
+ */
 public void OnClientDisconnect_Post(int client)
 {
     g_sClientAuth64[client][0] = '\0';
+}
+
+/**
+ * Called when any plugin is unloaded. Evicts the unloaded plugin's cached
+ * filename from g_smPluginNames to prevent Handle reuse collisions.
+ *
+ * @param plugin    Handle of the unloaded plugin.
+ */
+public void OnNotifyPluginUnloaded(Handle plugin)
+{
+    if (g_smPluginNames != null)
+    {
+        char key[16];
+        FormatEx(key, sizeof(key), "%08x", view_as<int>(plugin));
+        g_smPluginNames.Remove(key);
+    }
+}
+
+/**
+ * Called when the plugin is about to be unloaded. Stops the periodic flush
+ * timer, flushes and closes the open log file, and frees the plugin name cache.
+ */
+public void OnPluginEnd()
+{
+    delete g_hFlushTimer;
+    CloseAdminLogFile();
+    delete g_smPluginNames;
 }
 
 /* ============================================================================
  * ConVar Change Callbacks & Parsers
  * ============================================================================ */
 
+/**
+ * Callback invoked whenever one of the plugin's monitored ConVars changes.
+ *
+ * @param convar    Handle to the ConVar that changed.
+ * @param oldValue  Previous value string before the change.
+ * @param newValue  New value string after the change.
+ */
 public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] newValue)
 {
     if (convar == g_cvKeepMainLog)
@@ -219,7 +290,8 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
 
 /**
  * Parses sm_al_min_flags into a SourceMod admin flag bitmask.
- * Logs errors if invalid flag characters are encountered.
+ * Logs errors if invalid flag characters are encountered and fails closed to
+ * ADMFLAG_ROOT if non-empty input yields no valid flag letters.
  */
 void UpdateMinFlags()
 {
@@ -279,6 +351,45 @@ bool CacheClientAuth64(int client)
     }
 
     return GetClientAuthId(client, AuthId_SteamID64, g_sClientAuth64[client], sizeof(g_sClientAuth64[]), false);
+}
+
+/**
+ * Checks whether any SteamID format (SteamID64, SteamID3, or SteamID2) for
+ * the given client already appears inside the log message.
+ *
+ * @param client    Client index.
+ * @param message   Formatted log message.
+ * @return          True if any SteamID format for the client is present.
+ */
+bool MessageHasClientAuth(int client, const char[] message)
+{
+    if (g_sClientAuth64[client][0] != '\0' && StrContains(message, g_sClientAuth64[client]) != -1)
+    {
+        return true;
+    }
+
+    char auth[32];
+
+    if (GetClientAuthId(client, AuthId_Steam3, auth, sizeof(auth), false) && StrContains(message, auth) != -1)
+    {
+        return true;
+    }
+
+    if (GetClientAuthId(client, AuthId_Steam2, auth, sizeof(auth), false))
+    {
+        if (StrContains(message, auth) != -1)
+        {
+            return true;
+        }
+
+        /* Handle STEAM_1:X:Y vs STEAM_0:X:Y universe prefix differences */
+        if (strncmp(auth, "STEAM_", 6) == 0 && strlen(auth) > 8 && StrContains(message, auth[8]) != -1)
+        {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /**
@@ -398,20 +509,27 @@ bool EnsureLogDirectory(const char[] relDir)
         return true;
     }
 
-    int smRootLen = BuildPath(Path_SM, fullPath, sizeof(fullPath), "");
-    strcopy(fullPath[smRootLen], sizeof(fullPath) - smRootLen, relDir);
+    char smRoot[PLATFORM_MAX_PATH];
+    int smRootLen = BuildPath(Path_SM, smRoot, sizeof(smRoot), "");
+
+    /* Skip any separator immediately following the SourceMod root path */
+    if (fullPath[smRootLen] == '/' || fullPath[smRootLen] == '\\')
+    {
+        smRootLen++;
+    }
 
     for (int i = smRootLen; fullPath[i] != '\0'; i++)
     {
-        if (fullPath[i] == '/')
+        if (fullPath[i] == '/' || fullPath[i] == '\\')
         {
+            char origSep = fullPath[i];
             fullPath[i] = '\0';
 
             if (!DirExists(fullPath) && !CreateDirectory(fullPath, 509)) /* 0775 permissions */
             {
                 return false;
             }
-            fullPath[i] = '/';
+            fullPath[i] = origSep;
         }
     }
 
@@ -424,10 +542,13 @@ bool EnsureLogDirectory(const char[] relDir)
 }
 
 /**
- * Rebuilds the cached consolidated daily log file path.
+ * Closes any active log file handle and rebuilds the cached consolidated
+ * daily log file path.
  */
 void RebuildAdminLogPath()
 {
+    CloseAdminLogFile();
+
     BuildPath(
         Path_SM,
         g_sAdminLogPath,
@@ -551,14 +672,7 @@ void CleanOldLogsInDir(const char[] relDir, int now)
 void WriteAdminLog(Handle source, Identity ident, int client, int target, const char[] message)
 {
     char logtag[PLATFORM_MAX_PATH];
-    if (ident == Identity_Plugin)
-    {
-        GetPluginFilename(source, logtag, sizeof(logtag));
-    }
-    else
-    {
-        strcopy(logtag, sizeof(logtag), "SM");
-    }
+    ResolvePluginTag(source, ident, logtag, sizeof(logtag));
 
     char executorPrefix[72];
 
@@ -572,9 +686,8 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
     else
     {
         CacheClientAuth64(client);
-        bool hasExecSteam64 = (g_sClientAuth64[client][0] != '\0' && StrContains(message, g_sClientAuth64[client]) != -1);
 
-        if (!hasExecSteam64)
+        if (!MessageHasClientAuth(client, message))
         {
             FormatEx(
                 executorPrefix,
@@ -596,8 +709,8 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
         }
 
         bool hasTargetAuth = isBot
-        ? (StrContains(message, "<BOT>") != -1)
-        : (g_sClientAuth64[target][0] != '\0' && StrContains(message, g_sClientAuth64[target]) != -1);
+            ? (StrContains(message, "<BOT>") != -1)
+            : MessageHasClientAuth(target, message);
 
         if (!hasTargetAuth)
         {
@@ -616,8 +729,7 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
                 strcopy(targetAuth, sizeof(targetAuth), "UNKNOWN");
             }
 
-            LogToFileEx(
-                g_sAdminLogPath,
+            WriteLogLine(
                 "[%s]%s %s (Target: %N <%s>)",
                 logtag,
                 executorPrefix,
@@ -630,9 +742,95 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
         }
     }
 
-    LogToFileEx(g_sAdminLogPath, "[%s]%s %s", logtag, executorPrefix, message);
+    WriteLogLine("[%s]%s %s", logtag, executorPrefix, message);
 }
 
+/**
+ * Resolves the source plugin's filename tag using g_smPluginNames cache,
+ * falling back to "SM" for non-plugin or null sources.
+ *
+ * @param source    Handle of the plugin or extension triggering the action.
+ * @param ident     Source identity type.
+ * @param buffer    Output buffer for the resolved plugin tag.
+ * @param maxlen    Maximum length of the output buffer.
+ */
+void ResolvePluginTag(Handle source, Identity ident, char[] buffer, int maxlen)
+{
+    if (ident != Identity_Plugin || source == null)
+    {
+        strcopy(buffer, maxlen, "SM");
+        return;
+    }
+
+    char key[16];
+    FormatEx(key, sizeof(key), "%08x", view_as<int>(source));
+
+    if (g_smPluginNames != null && g_smPluginNames.GetString(key, buffer, maxlen))
+    {
+        return;
+    }
+
+    GetPluginFilename(source, buffer, maxlen);
+
+    if (g_smPluginNames != null)
+    {
+        g_smPluginNames.SetString(key, buffer);
+    }
+}
+
+/**
+ * Flushes and closes the active daily log file handle if currently open.
+ */
+void CloseAdminLogFile()
+{
+    if (g_hAdminLogFile != null)
+    {
+        g_hAdminLogFile.Flush();
+        delete g_hAdminLogFile;
+    }
+}
+
+/**
+ * Formats and appends a timestamped line to the active daily admin log file,
+ * opening the persistent file handle on demand or falling back to LogToFileEx.
+ *
+ * @param format    Formatting rules string.
+ * @param ...       Variable number of format parameters.
+ */
+void WriteLogLine(const char[] format, any ...)
+{
+    char line[1024];
+    VFormat(line, sizeof(line), format, 2);
+
+    if (g_hAdminLogFile == null && g_sAdminLogPath[0] != '\0')
+    {
+        g_hAdminLogFile = OpenFile(g_sAdminLogPath, "a");
+    }
+
+    if (g_hAdminLogFile != null)
+    {
+        char timestamp[32];
+        FormatTime(timestamp, sizeof(timestamp), "%m/%d/%Y - %H:%M:%S");
+        g_hAdminLogFile.WriteLine("L %s: %s", timestamp, line);
+    }
+    else
+    {
+        /* Fallback if file handle could not be opened */
+        LogToFileEx(g_sAdminLogPath, "%s", line);
+    }
+}
+
+/**
+ * Global SourceMod forward invoked whenever a plugin or extension logs an
+ * administrative action via LogAction().
+ *
+ * @param source    Handle of the plugin or extension triggering the action.
+ * @param ident     Source identity type.
+ * @param client    Client index executing the action (0 for console/RCON).
+ * @param target    Target client index (0 if none).
+ * @param message   Formatted action description.
+ * @return          Plugin_Handled to suppress main log output, or Plugin_Continue.
+ */
 public Action OnLogAction(Handle source, Identity ident, int client, int target, const char[] message)
 {
     if (client < 0 || client > MaxClients)
@@ -661,4 +859,19 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
     WriteAdminLog(source, ident, client, target, message);
 
     return g_bKeepMainLog ? Plugin_Continue : Plugin_Handled;
+}
+
+/**
+ * Repeating timer callback that flushes buffered log writes to disk.
+ *
+ * @param timer     Handle to the repeating flush timer.
+ * @return          Plugin_Continue to keep the timer active.
+ */
+public Action Timer_FlushAdminLog(Handle timer)
+{
+    if (g_hAdminLogFile != null)
+    {
+        g_hAdminLogFile.Flush();
+    }
+    return Plugin_Continue;
 }
