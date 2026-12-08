@@ -1,0 +1,54 @@
+name: Build SourceMod Admin Logging
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  compile:
+    name: Compile (SourceMod ${{ matrix.sm-version }})
+    runs-on: debian-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sm-version: [ '1.12.x' ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup SourcePawn Compiler
+        id: setup_sp
+        uses: rumblefrog/setup-sp@master
+        with:
+          version: ${{ matrix.sm-version }}
+          version-file: addons/sourcemod/scripting/sm-admin-logging.sp
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compile plugin
+        run: |
+          mkdir -p build/addons/sourcemod/plugins
+          spcomp64 \
+            -w234 -w213 -E \
+            addons/sourcemod/scripting/sm-admin-logging.sp \
+            -o build/addons/sourcemod/plugins/sm-admin-logging.smx
+
+      - name: Upload compiled .smx artifact
+        if: matrix.sm-version == '1.12.x'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sm-admin-logging-${{ steps.setup_sp.outputs.plugin-version }}
+          path: build/addons/sourcemod/plugins/sm-admin-logging.smx
+
+      - name: Attach .smx to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && matrix.sm-version == '1.12.x'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/addons/sourcemod/plugins/sm-admin-logging.smx
