@@ -52,8 +52,10 @@ File g_hAdminLogFile;
 
 Handle g_hFlushTimer;
 
-int g_iNextMidnight;
+int g_iMaxLogDays;
 int g_iMinFlags;
+int g_iNextMidnight;
+int g_iSmRootLen;
 
 StringMap g_smPluginNames;
 
@@ -136,8 +138,11 @@ public void OnPluginStart()
     );
 
     /* Initialize cached ConVar values and directory paths */
+    char smRoot[PLATFORM_MAX_PATH];
+    g_iSmRootLen    = BuildPath(Path_SM, smRoot, sizeof(smRoot), "");
     g_bKeepMainLog  = g_cvKeepMainLog.BoolValue;
     g_bLogConsole   = g_cvLogConsole.BoolValue;
+    g_iMaxLogDays   = g_cvMaxLogDays.IntValue;
     g_smPluginNames = new StringMap();
     UpdateMinFlags();
     UpdateLogDirectory();
@@ -146,7 +151,11 @@ public void OnPluginStart()
     g_cvKeepMainLog.AddChangeHook(OnConVarChanged);
     g_cvLogConsole.AddChangeHook(OnConVarChanged);
     g_cvLogDir.AddChangeHook(OnConVarChanged);
+    g_cvMaxLogDays.AddChangeHook(OnConVarChanged);
     g_cvMinFlags.AddChangeHook(OnConVarChanged);
+
+    /* Hook name changes to keep cached client names accurate */
+    HookEvent("player_changename", Event_PlayerChangeName, EventHookMode_Post);
 
     AutoExecConfig(true, "sm-admin-logging");
     UpdateDateAndPaths();
@@ -267,6 +276,22 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     {
         g_bKeepMainLog = convar.BoolValue;
     }
+    else if (convar == g_cvMaxLogDays)
+    {
+        int prevDays  = g_iMaxLogDays;
+        g_iMaxLogDays = convar.IntValue;
+
+        if (g_bConfigsExecuted && g_iMaxLogDays > 0 && (prevDays <= 0 || g_iMaxLogDays < prevDays))
+        {
+            int now = GetTime();
+            CleanOldLogsInDir(g_sLogDir, now);
+
+            if (g_sPrevLogDir[0] != '\0' && !StrEqual(g_sPrevLogDir, g_sLogDir))
+            {
+                CleanOldLogsInDir(g_sPrevLogDir, now);
+            }
+        }
+    }
     else if (convar == g_cvLogConsole)
     {
         g_bLogConsole = convar.BoolValue;
@@ -334,6 +359,25 @@ void UpdateMinFlags()
     g_iMinFlags = parsedFlags;
 }
 
+/**
+ * Event callback invoked when a player changes their in-game name. Updates
+ * the cached display name for the client slot.
+ *
+ * @param event         Handle to the player_changename event.
+ * @param name          Event name string.
+ * @param dontBroadcast True if the event was not broadcast to clients.
+ */
+public void Event_PlayerChangeName(Event event, const char[] name, bool dontBroadcast)
+{
+    int client = GetClientOfUserId(event.GetInt("userid"));
+
+    if (client > 0 && client <= MaxClients && !IsFakeClient(client))
+    {
+        event.GetString("newname", g_sClientName[client], sizeof(g_sClientName[]));
+    }
+}
+
+
 /* ============================================================================
  * SteamID64 & Admin Eligibility Helpers
  * ============================================================================ */
@@ -352,7 +396,7 @@ bool CacheClientAuth(int client)
         return false;
     }
 
-    if (IsClientConnected(client))
+    if (g_sClientName[client][0] == '\0' && IsClientConnected(client))
     {
         GetClientName(client, g_sClientName[client], sizeof(g_sClientName[]));
     }
@@ -539,16 +583,15 @@ bool EnsureLogDirectory(const char[] relDir)
         return true;
     }
 
-    char smRoot[PLATFORM_MAX_PATH];
-    int smRootLen = BuildPath(Path_SM, smRoot, sizeof(smRoot), "");
+    int startIdx = g_iSmRootLen;
 
     /* Skip any separator immediately following the SourceMod root path */
-    if (fullPath[smRootLen] == '/' || fullPath[smRootLen] == '\\')
+    if (fullPath[startIdx] == '/' || fullPath[startIdx] == '\\')
     {
-        smRootLen++;
+        startIdx++;
     }
 
-    for (int i = smRootLen; fullPath[i] != '\0'; i++)
+    for (int i = startIdx; fullPath[i] != '\0'; i++)
     {
         if (fullPath[i] == '/' || fullPath[i] == '\\')
         {
@@ -641,8 +684,7 @@ void UpdateDateAndPaths()
  */
 void CleanOldLogsInDir(const char[] relDir, int now)
 {
-    int maxDays = g_cvMaxLogDays.IntValue;
-    if (maxDays <= 0 || relDir[0] == '\0')
+    if (g_iMaxLogDays <= 0 || relDir[0] == '\0')
     {
         return;
     }
@@ -656,7 +698,7 @@ void CleanOldLogsInDir(const char[] relDir, int now)
         return;
     }
 
-    int cutoffTime = now - (maxDays * 86400);
+    int cutoffTime = now - (g_iMaxLogDays * 86400);
     char filename[PLATFORM_MAX_PATH];
     FileType type;
 
@@ -867,8 +909,9 @@ void CloseAdminLogFile()
  */
 void WriteLogLine(const char[] format, any ...)
 {
-    char line[1024];
-    VFormat(line, sizeof(line), format, 2);
+    char line[1056];
+    int len = FormatTime(line, sizeof(line), "L %m/%d/%Y - %H:%M:%S: ");
+    VFormat(line[len], sizeof(line) - len, format, 2);
 
     if (g_hAdminLogFile == null && g_sAdminLogPath[0] != '\0')
     {
@@ -877,15 +920,13 @@ void WriteLogLine(const char[] format, any ...)
 
     if (g_hAdminLogFile != null)
     {
-        char timestamp[32];
-        FormatTime(timestamp, sizeof(timestamp), "%m/%d/%Y - %H:%M:%S");
-        g_hAdminLogFile.WriteLine("L %s: %s", timestamp, line);
+        g_hAdminLogFile.WriteLine("%s", line);
         g_bLogDirty = true;
     }
     else
     {
-        /* Fallback if file handle could not be opened */
-        LogToFileEx(g_sAdminLogPath, "%s", line);
+        /* Fallback if file handle could not be opened (LogToFileEx prepends its own timestamp) */
+        LogToFileEx(g_sAdminLogPath, "%s", line[len]);
     }
 }
 
