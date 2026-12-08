@@ -715,15 +715,35 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
     }
     else
     {
-        CacheClientAuth(client);
+        bool clientConnected = IsClientConnected(client);
+
+        if (clientConnected)
+        {
+            CacheClientAuth(client);
+        }
 
         if (!MessageHasClientAuth(client, message))
         {
+            char clientName[MAX_NAME_LENGTH];
+
+            if (clientConnected)
+            {
+                GetClientName(client, clientName, sizeof(clientName));
+            }
+            else if (g_sClientName[client][0] != '\0')
+            {
+                strcopy(clientName, sizeof(clientName), g_sClientName[client]);
+            }
+            else
+            {
+                strcopy(clientName, sizeof(clientName), "Disconnected");
+            }
+
             FormatEx(
                 executorPrefix,
                 sizeof(executorPrefix),
-                " [%N <%s>]",
-                client,
+                " [%s <%s>]",
+                clientName,
                 (g_sClientAuth64[client][0] != '\0') ? g_sClientAuth64[client] : "UNKNOWN"
             );
         }
