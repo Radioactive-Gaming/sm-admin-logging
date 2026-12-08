@@ -26,9 +26,9 @@
  * ============================================================================ */
 
 ConVar g_cvKeepMainLog; /**< Whether to mirror admin actions to the main SourceMod log. */
-ConVar g_cvMaxLogDays;  /**< Maximum retention age in days for daily admin log files. */
 ConVar g_cvLogConsole;  /**< Whether to include console and RCON actions in the admin log. */
 ConVar g_cvLogDir;      /**< Target directory relative to addons/sourcemod/ for log files. */
+ConVar g_cvMaxLogDays;  /**< Maximum retention age in days for daily admin log files. */
 ConVar g_cvMinFlags;    /**< Minimum admin flag letters required to log a player's actions. */
 
 /* ============================================================================
@@ -46,12 +46,14 @@ char g_sClientAuth3[MAXPLAYERS + 1][MAX_STEAMID3_LENGTH];       /**< Cached Stea
 char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];     /**< Cached 64-bit SteamID string per client slot. */
 char g_sClientName[MAXPLAYERS + 1][MAX_NAME_LENGTH];            /**< Cached display name per client slot. */
 char g_sCurrentDate[16];                                        /**< Active calendar date formatted as YYYY-MM-DD. */
+char g_sLastPluginTag[PLATFORM_MAX_PATH];                       /**< Cached filename tag for g_hLastPluginSource. */
 char g_sLogDir[PLATFORM_MAX_PATH];                              /**< Sanitized log directory relative to addons/sourcemod/. */
 char g_sPrevLogDir[PLATFORM_MAX_PATH];                          /**< Previous log directory preserved for retention cleanup. */
 
 File g_hAdminLogFile; /**< Persistent file handle for the active daily admin log. */
 
 Handle g_hFlushTimer; /**< Repeating timer handle that flushes buffered log writes. */
+Handle g_hLastPluginSource; /**< Handle of the most recently resolved plugin source. */
 
 int g_iMaxLogDays;   /**< Cached integer value of sm_al_max_days. */
 int g_iMinFlags;     /**< Parsed admin flag bitmask from sm_al_min_flags. */
@@ -251,12 +253,18 @@ public void OnClientPutInServer(int client)
 
 /**
  * Called when any plugin is unloaded. Evicts the unloaded plugin's cached
- * filename from g_smPluginNames to prevent Handle reuse collisions.
+ * filename from g_smPluginNames and fast-path cache to prevent Handle reuse.
  *
  * @param plugin    Handle of the unloaded plugin.
  */
 public void OnNotifyPluginUnloaded(Handle plugin)
 {
+    if (plugin == g_hLastPluginSource)
+    {
+        g_hLastPluginSource = null;
+        g_sLastPluginTag[0] = '\0';
+    }
+
     if (g_smPluginNames != null)
     {
         char key[16];
@@ -273,6 +281,7 @@ public void OnPluginEnd()
 {
     delete g_hFlushTimer;
     CloseAdminLogFile();
+    g_hLastPluginSource = null;
     delete g_smPluginNames;
 }
 
@@ -471,12 +480,13 @@ bool MessageHasClientAuth(int client, const char[] message)
             return true;
         }
 
-        /* Also check the alternate universe digit (STEAM_0: vs STEAM_1:) */
-        char altAuth2[MAX_STEAMID2_LENGTH];
-        strcopy(altAuth2, sizeof(altAuth2), g_sClientAuth2[client]);
-        altAuth2[6] = (altAuth2[6] == '0') ? '1' : '0';
+        /* Temporarily flip universe digit (STEAM_0: <-> STEAM_1:) in place to avoid stack copy */
+        char origDigit = g_sClientAuth2[client][6];
+        g_sClientAuth2[client][6] = (origDigit == '0') ? '1' : '0';
+        bool foundAlt = (StrContains(message, g_sClientAuth2[client]) != -1);
+        g_sClientAuth2[client][6] = origDigit;
 
-        if (StrContains(message, altAuth2) != -1)
+        if (foundAlt)
         {
             return true;
         }
@@ -808,13 +818,13 @@ bool WriteAdminLog(Handle source, Identity ident, int client, int target, const 
         {
             char clientName[MAX_NAME_LENGTH];
 
-            if (clientConnected)
-            {
-                GetClientName(client, clientName, sizeof(clientName));
-            }
-            else if (g_sClientName[client][0] != '\0')
+            if (g_sClientName[client][0] != '\0')
             {
                 strcopy(clientName, sizeof(clientName), g_sClientName[client]);
+            }
+            else if (clientConnected)
+            {
+                GetClientName(client, clientName, sizeof(clientName));
             }
             else
             {
@@ -848,13 +858,14 @@ bool WriteAdminLog(Handle source, Identity ident, int client, int target, const 
         if (!hasTargetAuth)
         {
             char targetName[MAX_NAME_LENGTH];
-            if (connected)
-            {
-                GetClientName(target, targetName, sizeof(targetName));
-            }
-            else if (g_sClientName[target][0] != '\0')
+
+            if (g_sClientName[target][0] != '\0')
             {
                 strcopy(targetName, sizeof(targetName), g_sClientName[target]);
+            }
+            else if (connected)
+            {
+                GetClientName(target, targetName, sizeof(targetName));
             }
             else
             {
@@ -890,8 +901,8 @@ bool WriteAdminLog(Handle source, Identity ident, int client, int target, const 
 }
 
 /**
- * Resolves the source plugin's filename tag using g_smPluginNames cache,
- * falling back to "SM" for non-plugin or null sources.
+ * Resolves the source plugin's filename tag using a fast-path last-handle cache
+ * and g_smPluginNames StringMap, falling back to "SM" for non-plugin sources.
  *
  * @param source    Handle of the plugin or extension triggering the action.
  * @param ident     Source identity type.
@@ -906,15 +917,26 @@ void ResolvePluginTag(Handle source, Identity ident, char[] buffer, int maxlen)
         return;
     }
 
+    if (source == g_hLastPluginSource)
+    {
+        strcopy(buffer, maxlen, g_sLastPluginTag);
+        return;
+    }
+
     char key[16];
     FormatEx(key, sizeof(key), "%08x", view_as<int>(source));
 
     if (g_smPluginNames != null && g_smPluginNames.GetString(key, buffer, maxlen))
     {
+        g_hLastPluginSource = source;
+        strcopy(g_sLastPluginTag, sizeof(g_sLastPluginTag), buffer);
         return;
     }
 
     GetPluginFilename(source, buffer, maxlen);
+
+    g_hLastPluginSource = source;
+    strcopy(g_sLastPluginTag, sizeof(g_sLastPluginTag), buffer);
 
     if (g_smPluginNames != null)
     {
@@ -949,12 +971,16 @@ void CloseAdminLogFile()
  */
 bool WriteLogLine(const char[] format, any ...)
 {
+    if (g_sAdminLogPath[0] == '\0')
+    {
+        return false;
+    }
+
     char line[2048];
     FormatTime(line, sizeof(line), "L %m/%d/%Y - %H:%M:%S: ");
-    int len = strlen(line);
-    VFormat(line[len], sizeof(line) - len, format, 2);
+    VFormat(line[24], sizeof(line) - 24, format, 2);
 
-    if (g_hAdminLogFile == null && g_sAdminLogPath[0] != '\0')
+    if (g_hAdminLogFile == null)
     {
         g_hAdminLogFile = OpenFile(g_sAdminLogPath, "a");
     }
@@ -966,14 +992,9 @@ bool WriteLogLine(const char[] format, any ...)
         return true;
     }
 
-    if (g_sAdminLogPath[0] != '\0')
-    {
-        /* Fallback if persistent file handle could not be opened (LogToFileEx prepends its own timestamp) */
-        LogToFileEx(g_sAdminLogPath, "%s", line[len]);
-        return FileExists(g_sAdminLogPath);
-    }
-
-    return false;
+    /* Fallback if persistent file handle could not be opened (LogToFileEx prepends its own timestamp) */
+    LogToFileEx(g_sAdminLogPath, "%s", line[24]);
+    return FileExists(g_sAdminLogPath);
 }
 
 /**
