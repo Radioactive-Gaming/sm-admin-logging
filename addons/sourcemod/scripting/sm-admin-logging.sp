@@ -15,7 +15,7 @@
 #define MAX_STEAMID2_LENGTH     24
 #define MAX_STEAMID3_LENGTH     24
 #define MAX_STEAMID64_LENGTH    18
-#define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, Bulrindw, TheOGCaptainUndies"
+#define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, Burlindw, TheOGCaptainUndies"
 #define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file."
 #define PLUGIN_NAME             "Admin logging"
 #define PLUGIN_URL              "https://github.com/Radioactive-Gaming/sm-admin-logging"
