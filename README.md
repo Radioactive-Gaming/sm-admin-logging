@@ -12,8 +12,8 @@ A plugin that logs all admin commands to a file with the admnin's Steam ID.
 
 ## Installation
 
-Follow the standard SourceMod process for installation by adding the compiled plugin `admin_logging.smx` to `tf/addons/sourcemod/plugins/` and reloading all plugins or restarting the server.
+Follow the standard SourceMod process for installation by adding the compiled plugin `sm-admin-logging.smx` to `addons/sourcemod/plugins/` and reloading all plugins or restarting the server.
 
 ### Dependencies
 
-- SourceMod v1385 or later.
+- SourceMod 1.12.0.7259 or later.
