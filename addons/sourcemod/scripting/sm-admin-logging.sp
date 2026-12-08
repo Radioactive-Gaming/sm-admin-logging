@@ -11,6 +11,8 @@
 
 #include <sourcemod>
 
+#define MAX_STEAMID2_LENGTH     24
+#define MAX_STEAMID3_LENGTH     24
 #define MAX_STEAMID64_LENGTH    18
 #define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, TheOGCaptainUndies"
 #define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file."
@@ -36,11 +38,13 @@ bool g_bKeepMainLog;
 bool g_bLogConsole;
 bool g_bConfigsExecuted;
 
+char g_sAdminLogPath[PLATFORM_MAX_PATH];
+char g_sClientAuth2Suffix[MAXPLAYERS + 1][MAX_STEAMID2_LENGTH];
+char g_sClientAuth3[MAXPLAYERS + 1][MAX_STEAMID3_LENGTH];
+char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];
 char g_sCurrentDate[16];
 char g_sLogDir[PLATFORM_MAX_PATH];
 char g_sPrevLogDir[PLATFORM_MAX_PATH];
-char g_sAdminLogPath[PLATFORM_MAX_PATH];
-char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];
 
 File g_hAdminLogFile;
 
@@ -150,7 +154,7 @@ public void OnPluginStart()
     {
         if (IsClientConnected(i) && !IsFakeClient(i) && IsClientAuthorized(i))
         {
-            CacheClientAuth64(i);
+            CacheClientAuth(i);
         }
     }
 }
@@ -204,7 +208,8 @@ public void OnMapStart()
 public void OnClientAuthorized(int client, const char[] auth)
 {
     g_sClientAuth64[client][0] = '\0';
-    CacheClientAuth64(client);
+    ClearClientAuth(client);
+    CacheClientAuth(client);
 }
 
 /**
@@ -215,6 +220,7 @@ public void OnClientAuthorized(int client, const char[] auth)
 public void OnClientDisconnect_Post(int client)
 {
     g_sClientAuth64[client][0] = '\0';
+    ClearClientAuth(client);
 }
 
 /**
@@ -333,12 +339,13 @@ void UpdateMinFlags()
  * ============================================================================ */
 
 /**
- * Caches a client's 64-bit SteamID if not already stored.
+ * Caches a client's SteamID64, SteamID3, and SteamID2 account suffix if not
+ * already stored.
  *
  * @param client    Client index.
  * @return          True if a valid SteamID64 is cached, false otherwise.
  */
-bool CacheClientAuth64(int client)
+bool CacheClientAuth(int client)
 {
     if (IsFakeClient(client))
     {
@@ -350,12 +357,28 @@ bool CacheClientAuth64(int client)
         return true;
     }
 
-    return GetClientAuthId(client, AuthId_SteamID64, g_sClientAuth64[client], sizeof(g_sClientAuth64[]), false);
+    if (!GetClientAuthId(client, AuthId_SteamID64, g_sClientAuth64[client], sizeof(g_sClientAuth64[]), false))
+    {
+        return false;
+    }
+
+    GetClientAuthId(client, AuthId_Steam3, g_sClientAuth3[client], sizeof(g_sClientAuth3[]), false);
+
+    char auth2[MAX_STEAMID2_LENGTH];
+    if (GetClientAuthId(client, AuthId_Steam2, auth2, sizeof(auth2), false)
+        && strncmp(auth2, "STEAM_", 6) == 0
+        && strlen(auth2) > 8)
+    {
+        /* Store 'X:Y' from 'STEAM_0:X:Y' to match both STEAM_0: and STEAM_1: prefixes */
+        strcopy(g_sClientAuth2Suffix[client], sizeof(g_sClientAuth2Suffix[]), auth2[8]);
+    }
+
+    return true;
 }
 
 /**
- * Checks whether any SteamID format (SteamID64, SteamID3, or SteamID2) for
- * the given client already appears inside the log message.
+ * Checks whether any cached SteamID format (SteamID64, SteamID3, or SteamID2)
+ * for the given client already appears inside the log message.
  *
  * @param client    Client index.
  * @param message   Formatted log message.
@@ -368,28 +391,29 @@ bool MessageHasClientAuth(int client, const char[] message)
         return true;
     }
 
-    char auth[32];
-
-    if (GetClientAuthId(client, AuthId_Steam3, auth, sizeof(auth), false) && StrContains(message, auth) != -1)
+    if (g_sClientAuth3[client][0] != '\0' && StrContains(message, g_sClientAuth3[client]) != -1)
     {
         return true;
     }
 
-    if (GetClientAuthId(client, AuthId_Steam2, auth, sizeof(auth), false))
+    if (g_sClientAuth2Suffix[client][0] != '\0' && StrContains(message, g_sClientAuth2Suffix[client]) != -1)
     {
-        if (StrContains(message, auth) != -1)
-        {
-            return true;
-        }
-
-        /* Handle STEAM_1:X:Y vs STEAM_0:X:Y universe prefix differences */
-        if (strncmp(auth, "STEAM_", 6) == 0 && strlen(auth) > 8 && StrContains(message, auth[8]) != -1)
-        {
-            return true;
-        }
+        return true;
     }
 
     return false;
+}
+
+/**
+ * Clears all cached SteamID strings for a client slot.
+ *
+ * @param client    Client index.
+ */
+void ClearClientAuth(int client)
+{
+    g_sClientAuth64[client][0]      = '\0';
+    g_sClientAuth3[client][0]       = '\0';
+    g_sClientAuth2Suffix[client][0] = '\0';
 }
 
 /**
@@ -685,7 +709,7 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
     }
     else
     {
-        CacheClientAuth64(client);
+        CacheClientAuth(client);
 
         if (!MessageHasClientAuth(client, message))
         {
@@ -705,12 +729,12 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
 
         if (!isBot)
         {
-            CacheClientAuth64(target);
+            CacheClientAuth(target);
         }
 
         bool hasTargetAuth = isBot
-            ? (StrContains(message, "<BOT>") != -1)
-            : MessageHasClientAuth(target, message);
+        ? (StrContains(message, "<BOT>") != -1)
+        : MessageHasClientAuth(target, message);
 
         if (!hasTargetAuth)
         {
