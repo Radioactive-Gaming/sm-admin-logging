@@ -2,7 +2,7 @@
  * Admin Logging
  *
  * Intercepts SourceMod admin actions (OnLogAction) and writes them to a
- * consolidated daily log file (admin_YYYY-MM-DD.log), with optional console/RCON
+ * consolidated daily log file (LYYYYMMDD.log), with optional console/RCON
  * logging, flag filtering, custom log subdirectories, and automated log rotation.
  *
  */
@@ -45,7 +45,7 @@ char g_sClientAuth2[MAXPLAYERS + 1][MAX_STEAMID2_LENGTH];       /**< Cached Stea
 char g_sClientAuth3[MAXPLAYERS + 1][MAX_STEAMID3_LENGTH];       /**< Cached SteamID3 string per client slot. */
 char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];     /**< Cached 64-bit SteamID string per client slot. */
 char g_sClientName[MAXPLAYERS + 1][MAX_NAME_LENGTH];            /**< Cached display name per client slot. */
-char g_sCurrentDate[16];                                        /**< Active calendar date formatted as YYYY-MM-DD. */
+char g_sCurrentDate[16];                                        /**< Active calendar date formatted as YYYYMMDD. */
 char g_sLastPluginTag[PLATFORM_MAX_PATH];                       /**< Cached filename tag for g_hLastPluginSource. */
 char g_sLogDir[PLATFORM_MAX_PATH];                              /**< Sanitized log directory relative to addons/sourcemod/. */
 char g_sPrevLogDir[PLATFORM_MAX_PATH];                          /**< Previous log directory preserved for retention cleanup. */
@@ -739,7 +739,7 @@ void UpdateDateAndPaths()
 }
 
 /**
- * Deletes 'admin_*.log' files older than sm_al_max_days inside relDir.
+ * Deletes 'LYYYYMMDD.log' files older than sm_al_max_days inside relDir.
  *
  * @param relDir    Directory relative to addons/sourcemod/.
  * @param now       Current Unix timestamp.
