@@ -34,14 +34,16 @@ ConVar g_cvMinFlags;
  * Globals
  * ============================================================================ */
 
+bool g_bConfigsExecuted;
 bool g_bKeepMainLog;
 bool g_bLogConsole;
-bool g_bConfigsExecuted;
+bool g_bLogDirty;
 
 char g_sAdminLogPath[PLATFORM_MAX_PATH];
 char g_sClientAuth2Suffix[MAXPLAYERS + 1][MAX_STEAMID2_LENGTH];
 char g_sClientAuth3[MAXPLAYERS + 1][MAX_STEAMID3_LENGTH];
 char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];
+char g_sClientName[MAXPLAYERS + 1][MAX_NAME_LENGTH];
 char g_sCurrentDate[16];
 char g_sLogDir[PLATFORM_MAX_PATH];
 char g_sPrevLogDir[PLATFORM_MAX_PATH];
@@ -207,7 +209,6 @@ public void OnMapStart()
  */
 public void OnClientAuthorized(int client, const char[] auth)
 {
-    g_sClientAuth64[client][0] = '\0';
     ClearClientAuth(client);
     CacheClientAuth(client);
 }
@@ -219,7 +220,6 @@ public void OnClientAuthorized(int client, const char[] auth)
  */
 public void OnClientDisconnect_Post(int client)
 {
-    g_sClientAuth64[client][0] = '\0';
     ClearClientAuth(client);
 }
 
@@ -352,6 +352,11 @@ bool CacheClientAuth(int client)
         return false;
     }
 
+    if (IsClientConnected(client))
+    {
+        GetClientName(client, g_sClientName[client], sizeof(g_sClientName[]));
+    }
+
     if (g_sClientAuth64[client][0] != '\0')
     {
         return true;
@@ -414,6 +419,7 @@ void ClearClientAuth(int client)
     g_sClientAuth64[client][0]      = '\0';
     g_sClientAuth3[client][0]       = '\0';
     g_sClientAuth2Suffix[client][0] = '\0';
+    g_sClientName[client][0] = '\0';
 }
 
 /**
@@ -723,11 +729,12 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
         }
     }
 
-    if (target > 0 && target <= MaxClients && target != client && IsClientConnected(target))
+    if (target > 0 && target <= MaxClients && target != client && (IsClientConnected(target) || g_sClientAuth64[target][0] != '\0'))
     {
-        bool isBot = IsFakeClient(target);
+        bool connected = IsClientConnected(target);
+        bool isBot     = connected && IsFakeClient(target);
 
-        if (!isBot)
+        if (connected && !isBot)
         {
             CacheClientAuth(target);
         }
@@ -738,8 +745,21 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
 
         if (!hasTargetAuth)
         {
-            char targetAuth[MAX_STEAMID64_LENGTH];
+            char targetName[MAX_NAME_LENGTH];
+            if (connected)
+            {
+                GetClientName(target, targetName, sizeof(targetName));
+            }
+            else if (g_sClientName[target][0] != '\0')
+            {
+                strcopy(targetName, sizeof(targetName), g_sClientName[target]);
+            }
+            else
+            {
+                strcopy(targetName, sizeof(targetName), "Disconnected");
+            }
 
+            char targetAuth[MAX_STEAMID64_LENGTH];
             if (isBot)
             {
                 strcopy(targetAuth, sizeof(targetAuth), "BOT");
@@ -754,11 +774,11 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
             }
 
             WriteLogLine(
-                "[%s]%s %s (Target: %N <%s>)",
+                "[%s]%s %s (Target: %s <%s>)",
                 logtag,
                 executorPrefix,
                 message,
-                target,
+                targetName,
                 targetAuth
             );
 
@@ -809,7 +829,11 @@ void CloseAdminLogFile()
 {
     if (g_hAdminLogFile != null)
     {
-        g_hAdminLogFile.Flush();
+        if (g_bLogDirty)
+        {
+            g_hAdminLogFile.Flush();
+            g_bLogDirty = false;
+        }
         delete g_hAdminLogFile;
     }
 }
@@ -836,6 +860,7 @@ void WriteLogLine(const char[] format, any ...)
         char timestamp[32];
         FormatTime(timestamp, sizeof(timestamp), "%m/%d/%Y - %H:%M:%S");
         g_hAdminLogFile.WriteLine("L %s: %s", timestamp, line);
+        g_bLogDirty = true;
     }
     else
     {
@@ -893,9 +918,11 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
  */
 public Action Timer_FlushAdminLog(Handle timer)
 {
-    if (g_hAdminLogFile != null)
+    if (g_hAdminLogFile != null && g_bLogDirty)
     {
         g_hAdminLogFile.Flush();
+        g_bLogDirty = false;
     }
+
     return Plugin_Continue;
 }
