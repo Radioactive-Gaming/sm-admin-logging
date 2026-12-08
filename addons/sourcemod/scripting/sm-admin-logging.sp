@@ -169,6 +169,7 @@ public void OnMapStart()
 
 public void OnClientAuthorized(int client, const char[] auth)
 {
+    g_sClientAuth64[client][0] = '\0';
     CacheClientAuth64(client);
 }
 
@@ -246,7 +247,8 @@ void UpdateMinFlags()
 
     if (parsedFlags == 0)
     {
-        LogError("No valid admin flag letters found in sm_al_min_flags ('%s'). Falling back to logging all admins.", flagStr);
+        LogError("No valid admin flag letters found in sm_al_min_flags ('%s'). Falling back to requiring root ('z') flag.", flagStr);
+        parsedFlags = ADMFLAG_ROOT;
     }
 
     g_iMinFlags = parsedFlags;
@@ -290,7 +292,7 @@ bool IsClientLoggableAdmin(int client)
 
     if (g_iMinFlags != 0)
     {
-        return ((flags & ADMFLAG_ROOT) != 0 || (flags & g_iMinFlags) != 0);
+        return ((flags & ADMFLAG_ROOT) != 0 || (flags & g_iMinFlags) == g_iMinFlags);
     }
 
     return (GetUserAdmin(client) != INVALID_ADMIN_ID || flags != 0);
@@ -560,8 +562,7 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
 
     if (client == 0)
     {
-        bool hasConsole = (StrContains(message, "Console", false) != -1);
-        if (!hasConsole)
+        if (StrContains(message, "Console<0>") == -1)
         {
             strcopy(executorPrefix, sizeof(executorPrefix), " [CONSOLE]");
         }
@@ -585,10 +586,34 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
 
     if (target > 0 && target <= MaxClients && target != client && IsClientConnected(target))
     {
-        bool hasTargetSteam64 = (g_sClientAuth64[target][0] != '\0' && StrContains(message, g_sClientAuth64[target]) != -1);
+        bool isBot = IsFakeClient(target);
 
-        if (!hasTargetSteam64)
+        if (!isBot)
         {
+            CacheClientAuth64(target);
+        }
+
+        bool hasTargetAuth = isBot
+        ? (StrContains(message, "<BOT>") != -1)
+        : (g_sClientAuth64[target][0] != '\0' && StrContains(message, g_sClientAuth64[target]) != -1);
+
+        if (!hasTargetAuth)
+        {
+            char targetAuth[MAX_STEAMID64_LENGTH];
+
+            if (isBot)
+            {
+                strcopy(targetAuth, sizeof(targetAuth), "BOT");
+            }
+            else if (g_sClientAuth64[target][0] != '\0')
+            {
+                strcopy(targetAuth, sizeof(targetAuth), g_sClientAuth64[target]);
+            }
+            else
+            {
+                strcopy(targetAuth, sizeof(targetAuth), "UNKNOWN");
+            }
+
             LogToFileEx(
                 g_sAdminLogPath,
                 "[%s]%s %s (Target: %N <%s>)",
@@ -596,7 +621,7 @@ void WriteAdminLog(Handle source, Identity ident, int client, int target, const 
                 executorPrefix,
                 message,
                 target,
-                (g_sClientAuth64[target][0] != '\0') ? g_sClientAuth64[target] : "BOT"
+                targetAuth
             );
 
             return;
