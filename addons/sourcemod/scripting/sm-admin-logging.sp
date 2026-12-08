@@ -688,7 +688,7 @@ void RebuildAdminLogPath()
         Path_SM,
         g_sAdminLogPath,
         sizeof(g_sAdminLogPath),
-        "%s/admin_%s.log",
+        "%s/L%s.log",
         g_sLogDir,
         g_sCurrentDate
     );
@@ -703,15 +703,15 @@ void UpdateDateAndPaths()
 {
     int now = GetTime();
     char stamp[24];
-    FormatTime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", now);
+    FormatTime(stamp, sizeof(stamp), "%Y%m%d %H:%M:%S", now);
 
-    stamp[10] = '\0';
+    stamp[8] = '\0';
     bool dateChanged = !StrEqual(g_sCurrentDate, stamp);
     strcopy(g_sCurrentDate, sizeof(g_sCurrentDate), stamp);
 
-    int hours = StringToInt(stamp[11]);
-    int mins  = StringToInt(stamp[14]);
-    int secs  = StringToInt(stamp[17]);
+    int hours = StringToInt(stamp[9]);
+    int mins  = StringToInt(stamp[12]);
+    int secs  = StringToInt(stamp[15]);
     int secsUntilMidnight = 86400 - (hours * 3600 + mins * 60 + secs);
     g_iNextMidnight = now + (secsUntilMidnight > 3600 ? 3600 : secsUntilMidnight);
 
@@ -773,8 +773,23 @@ void CleanOldLogsInDir(const char[] relDir, int now)
 
         int len = strlen(filename);
 
-        if (len > 10 && strncmp(filename, "admin_", 6) == 0 && strcmp(filename[len - 4], ".log") == 0)
+        if (len == 13 && filename[0] == 'L' && strcmp(filename[9], ".log") == 0)
         {
+            bool isDateDigits = true;
+            for (int i = 1; i <= 8; i++)
+            {
+                if (!IsCharNumeric(filename[i]))
+                {
+                    isDateDigits = false;
+                    break;
+                }
+            }
+
+            if (!isDateDigits)
+            {
+                continue;
+            }
+
             strcopy(filepath[dirLen], sizeof(filepath) - dirLen, filename);
 
             if (StrEqual(filepath, g_sAdminLogPath))
@@ -1023,7 +1038,6 @@ bool WriteLogLine(const char[] format, any ...)
     LogToFileEx(g_sAdminLogPath, "%s", line[24]);
     return true;
 }
-
 
 /**
  * Global SourceMod forward invoked whenever a plugin or extension logs an
