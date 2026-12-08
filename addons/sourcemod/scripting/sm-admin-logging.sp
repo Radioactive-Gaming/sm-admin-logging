@@ -25,11 +25,13 @@
  * ConVars
  * ============================================================================ */
 
-ConVar g_cvKeepMainLog; /**< Whether to mirror admin actions to the main SourceMod log. */
-ConVar g_cvLogConsole;  /**< Whether to include console and RCON actions in the admin log. */
-ConVar g_cvLogDir;      /**< Target directory relative to addons/sourcemod/ for log files. */
-ConVar g_cvMaxLogDays;  /**< Maximum retention age in days for daily admin log files. */
-ConVar g_cvMinFlags;    /**< Minimum admin flag letters required to log a player's actions. */
+ConVar g_cvIgnorePlugins; /**< Comma-separated plugin filenames excluded from admin logging. */
+ConVar g_cvKeepMainLog;   /**< Whether to mirror admin actions to the main SourceMod log. */
+ConVar g_cvLogConsole;    /**< Whether to include console and RCON actions in the admin log. */
+ConVar g_cvLogDir;        /**< Target directory relative to addons/sourcemod/ for log files. */
+ConVar g_cvLogMapChanges; /**< Whether to log a map-start marker whenever a map loads. */
+ConVar g_cvMaxLogDays;    /**< Maximum retention age in days for daily admin log files. */
+ConVar g_cvMinFlags;      /**< Minimum admin flag letters required to log a player's actions. */
 
 /* ============================================================================
  * Globals
@@ -39,6 +41,7 @@ bool g_bConfigsExecuted; /**< True once initial cfg/sourcemod/ config execution 
 bool g_bKeepMainLog;     /**< Cached boolean state of sm_al_keep_main_log. */
 bool g_bLogConsole;      /**< Cached boolean state of sm_al_log_console. */
 bool g_bLogDirty;        /**< True when buffered writes are pending disk flush. */
+bool g_bLogMapChanges;   /**< Cached boolean state of sm_al_log_map_changes. */
 
 char g_sAdminLogPath[PLATFORM_MAX_PATH];                        /**< Full resolved path to the active daily log file. */
 char g_sClientAuth2[MAXPLAYERS + 1][MAX_STEAMID2_LENGTH];       /**< Cached SteamID2 string per client slot. */
@@ -52,7 +55,7 @@ char g_sPrevLogDir[PLATFORM_MAX_PATH];                          /**< Previous lo
 
 File g_hAdminLogFile; /**< Persistent file handle for the active daily admin log. */
 
-Handle g_hFlushTimer; /**< Repeating timer handle that flushes buffered log writes. */
+Handle g_hFlushTimer;       /**< Repeating timer handle that flushes buffered log writes. */
 Handle g_hLastPluginSource; /**< Handle of the most recently resolved plugin source. */
 
 int g_iMaxLogDays;   /**< Cached integer value of sm_al_max_days. */
@@ -60,6 +63,7 @@ int g_iMinFlags;     /**< Parsed admin flag bitmask from sm_al_min_flags. */
 int g_iNextMidnight; /**< Unix timestamp of the next scheduled date rollover check. */
 int g_iSmRootLen;    /**< Character length of the resolved addons/sourcemod/ root path. */
 
+StringMap g_smIgnoredPlugins; /**< Set of lowercased plugin filenames excluded via sm_al_ignore_plugins. */
 StringMap g_smPluginNames; /**< Cache mapping plugin handle hex strings to filenames. */
 
 /* ============================================================================
@@ -93,6 +97,13 @@ public void OnPluginStart()
         FCVAR_NOTIFY | FCVAR_DONTRECORD
     );
 
+    g_cvIgnorePlugins = CreateConVar(
+        "sm_al_ignore_plugins",
+        "",
+        "Comma-separated list of plugin filenames to exclude from admin logging (e.g. 'afk_manager.smx,mapchooser.smx').",
+        FCVAR_NONE
+    );
+
     g_cvKeepMainLog = CreateConVar(
         "sm_al_keep_main_log",
         "0",
@@ -113,6 +124,17 @@ public void OnPluginStart()
         0.0,
         true,
         365.0
+    );
+
+    g_cvLogMapChanges = CreateConVar(
+        "sm_al_log_map_changes",
+        "1",
+        "Whether to log a map-start marker when a map loads (1 = Yes, 0 = No).",
+        FCVAR_NONE,
+        true,
+        0.0,
+        true,
+        1.0
     );
 
     g_cvLogConsole = CreateConVar(
@@ -145,21 +167,40 @@ public void OnPluginStart()
     g_iSmRootLen    = BuildPath(Path_SM, smRoot, sizeof(smRoot), "");
     g_bKeepMainLog  = g_cvKeepMainLog.BoolValue;
     g_bLogConsole   = g_cvLogConsole.BoolValue;
+    g_bLogMapChanges = g_cvLogMapChanges.BoolValue;
     g_iMaxLogDays   = g_cvMaxLogDays.IntValue;
+    g_smIgnoredPlugins = new StringMap();
     g_smPluginNames = new StringMap();
 
+    UpdateIgnoredPlugins();
     UpdateMinFlags();
     UpdateLogDirectory();
 
     /* Hook live ConVar changes */
+    g_cvIgnorePlugins.AddChangeHook(OnConVarChanged);
     g_cvKeepMainLog.AddChangeHook(OnConVarChanged);
     g_cvLogConsole.AddChangeHook(OnConVarChanged);
     g_cvLogDir.AddChangeHook(OnConVarChanged);
+    g_cvLogMapChanges.AddChangeHook(OnConVarChanged);
     g_cvMaxLogDays.AddChangeHook(OnConVarChanged);
     g_cvMinFlags.AddChangeHook(OnConVarChanged);
 
     /* Hook name changes to keep cached client names accurate */
     HookEvent("player_changename", Event_PlayerChangeName, EventHookMode_Post);
+
+    RegAdminCmd(
+        "sm_al_flush",
+        Command_FlushAdminLog,
+        ADMFLAG_ROOT,
+        "Flushes any buffered admin log entries to disk immediately."
+    );
+
+    RegAdminCmd(
+        "sm_al_clean",
+        Command_CleanAdminLogs,
+        ADMFLAG_ROOT,
+        "Deletes expired LYYYYMMDD.log files older than sm_al_max_days immediately."
+    );
 
     AutoExecConfig(true, "sm-admin-logging");
     UpdateDateAndPaths();
@@ -203,13 +244,25 @@ public void OnConfigsExecuted()
 
 /**
  * Called when the map starts. Checks whether the calendar date has rolled
- * past midnight and updates the active log file path if needed.
+ * past midnight, updates the active log file path if needed, and optionally
+ * logs a map-start marker.
  */
 public void OnMapStart()
 {
     if (GetTime() >= g_iNextMidnight)
     {
         UpdateDateAndPaths();
+    }
+
+    if (g_bLogMapChanges)
+    {
+        char mapName[PLATFORM_MAX_PATH];
+        GetCurrentMap(mapName, sizeof(mapName));
+
+        char logtag[PLATFORM_MAX_PATH];
+        ResolvePluginTag(GetMyHandle(), Identity_Plugin, logtag, sizeof(logtag));
+
+        WriteLogLine("[%s] Map started: %s", logtag, mapName);
     }
 }
 
@@ -285,6 +338,7 @@ public void OnPluginEnd()
     CloseAdminLogFile();
     g_hLastPluginSource = null;
     delete g_smPluginNames;
+    delete g_smIgnoredPlugins;
 }
 
 /* ============================================================================
@@ -345,6 +399,14 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
             CleanOldLogsInDir(g_sPrevLogDir, GetTime());
         }
     }
+    else if (convar == g_cvLogMapChanges)
+    {
+        g_bLogMapChanges = convar.BoolValue;
+    }
+    else if (convar == g_cvIgnorePlugins)
+    {
+        UpdateIgnoredPlugins();
+    }
 }
 
 /**
@@ -386,6 +448,88 @@ void UpdateMinFlags()
 }
 
 /**
+ * Parses sm_al_ignore_plugins into g_smIgnoredPlugins as lowercased keys for
+ * fast O(1) plugin exclusion lookups.
+ */
+void UpdateIgnoredPlugins()
+{
+    if (g_smIgnoredPlugins == null)
+    {
+        return;
+    }
+
+    g_smIgnoredPlugins.Clear();
+
+    char rawList[512];
+    g_cvIgnorePlugins.GetString(rawList, sizeof(rawList));
+    TrimString(rawList);
+
+    if (rawList[0] == '\0')
+    {
+        return;
+    }
+
+    char entries[32][PLATFORM_MAX_PATH];
+    int count = ExplodeString(rawList, ",", entries, sizeof(entries), sizeof(entries[]));
+
+    for (int i = 0; i < count; i++)
+    {
+        TrimString(entries[i]);
+        if (entries[i][0] == '\0')
+        {
+            continue;
+        }
+
+        /* Normalize path separators and lowercase for case-insensitive matching */
+        ReplaceString(entries[i], sizeof(entries[]), "\\", "/");
+        for (int c = 0; entries[i][c] != '\0'; c++)
+        {
+            entries[i][c] = CharToLower(entries[i][c]);
+        }
+
+        g_smIgnoredPlugins.SetValue(entries[i], 1);
+    }
+}
+
+/**
+ * Checks whether a resolved plugin filename tag is listed in sm_al_ignore_plugins.
+ *
+ * @param logtag    Resolved plugin filename (e.g. "afk_manager.smx" or "subdir/plugin.smx").
+ * @return          True if the plugin is ignored, false otherwise.
+ */
+bool IsPluginIgnored(const char[] logtag)
+{
+    if (g_smIgnoredPlugins == null || g_smIgnoredPlugins.Size == 0)
+    {
+        return false;
+    }
+
+    char normalized[PLATFORM_MAX_PATH];
+    strcopy(normalized, sizeof(normalized), logtag);
+    ReplaceString(normalized, sizeof(normalized), "\\", "/");
+
+    for (int i = 0; normalized[i] != '\0'; i++)
+    {
+        normalized[i] = CharToLower(normalized[i]);
+    }
+
+    int dummy;
+    if (g_smIgnoredPlugins.GetValue(normalized, dummy))
+    {
+        return true;
+    }
+
+    /* Also match by basename if the plugin lives inside a subfolder (e.g. disabled/ or custom/) */
+    int slashPos = FindCharInString(normalized, '/', true);
+    if (slashPos != -1 && normalized[slashPos + 1] != '\0')
+    {
+        return g_smIgnoredPlugins.GetValue(normalized[slashPos + 1], dummy);
+    }
+
+    return false;
+}
+
+/**
  * Event callback invoked when a player changes their in-game name.
  * Updates the cached display name for the client slot.
  *
@@ -401,6 +545,68 @@ public void Event_PlayerChangeName(Event event, const char[] name, bool dontBroa
     {
         event.GetString("newname", g_sClientName[client], sizeof(g_sClientName[]));
     }
+}
+
+/* ============================================================================
+ * Admin Commands
+ * ============================================================================ */
+
+/**
+ * Admin command callback for sm_al_flush. Immediately flushes buffered writes
+ * in g_hAdminLogFile to disk.
+ *
+ * @param client    Client index executing the command (0 for server console).
+ * @param args      Number of command arguments.
+ * @return          Plugin_Handled.
+ */
+public Action Command_FlushAdminLog(int client, int args)
+{
+    if (g_hAdminLogFile == null)
+    {
+        ReplyToCommand(client, "[Admin Logging] No active log file handle is currently open (path: %s).", g_sAdminLogPath);
+        return Plugin_Handled;
+    }
+
+    if (g_bLogDirty)
+    {
+        g_hAdminLogFile.Flush();
+        g_bLogDirty = false;
+        ReplyToCommand(client, "[Admin Logging] Flushed buffered admin log entries to '%s'.", g_sAdminLogPath);
+    }
+    else
+    {
+        ReplyToCommand(client, "[Admin Logging] Admin log '%s' is already up to date.", g_sAdminLogPath);
+    }
+
+    return Plugin_Handled;
+}
+
+/**
+ * Admin command callback for sm_al_clean. Immediately deletes expired
+ * LYYYYMMDD.log files older than sm_al_max_days.
+ *
+ * @param client    Client index executing the command (0 for server console).
+ * @param args      Number of command arguments.
+ * @return          Plugin_Handled.
+ */
+public Action Command_CleanAdminLogs(int client, int args)
+{
+    if (g_iMaxLogDays <= 0)
+    {
+        ReplyToCommand(client, "[Admin Logging] Log retention cleanup is disabled (sm_al_max_days = 0).");
+        return Plugin_Handled;
+    }
+
+    int now = GetTime();
+    int deleted = CleanOldLogsInDir(g_sLogDir, now);
+
+    if (g_sPrevLogDir[0] != '\0' && !StrEqual(g_sPrevLogDir, g_sLogDir))
+    {
+        deleted += CleanOldLogsInDir(g_sPrevLogDir, now);
+    }
+
+    ReplyToCommand(client, "[Admin Logging] Cleanup complete: deleted %d expired log file(s) older than %d day(s).", deleted, g_iMaxLogDays);
+    return Plugin_Handled;
 }
 
 /* ============================================================================
@@ -743,12 +949,13 @@ void UpdateDateAndPaths()
  *
  * @param relDir    Directory relative to addons/sourcemod/.
  * @param now       Current Unix timestamp.
+ * @return          Number of expired log files deleted.
  */
-void CleanOldLogsInDir(const char[] relDir, int now)
+int CleanOldLogsInDir(const char[] relDir, int now)
 {
     if (g_iMaxLogDays <= 0 || relDir[0] == '\0')
     {
-        return;
+        return 0;
     }
 
     char filepath[PLATFORM_MAX_PATH];
@@ -757,9 +964,10 @@ void CleanOldLogsInDir(const char[] relDir, int now)
     DirectoryListing dir = OpenDirectory(filepath);
     if (dir == null)
     {
-        return;
+        return 0;
     }
 
+    int deletedCount = 0;
     int cutoffTime = now - (g_iMaxLogDays * 86400);
     char filename[PLATFORM_MAX_PATH];
     FileType type;
@@ -799,14 +1007,15 @@ void CleanOldLogsInDir(const char[] relDir, int now)
 
             int lastModified = GetFileTime(filepath, FileTime_LastChange);
 
-            if (lastModified != -1 && lastModified < cutoffTime)
+            if (lastModified != -1 && lastModified < cutoffTime && DeleteFile(filepath))
             {
-                DeleteFile(filepath);
+                deletedCount++;
             }
         }
     }
 
     delete dir;
+    return deletedCount;
 }
 
 /* ============================================================================
@@ -817,18 +1026,14 @@ void CleanOldLogsInDir(const char[] relDir, int now)
  * Formats and writes a single admin log entry to the consolidated daily file,
  * appending executor and target SteamID64 details only if absent from the message.
  *
- * @param source    Handle of the plugin or extension triggering the action.
- * @param ident     Source identity type.
+ * @param logtag    Resolved source plugin filename tag.
  * @param client    Client index executing the action (0 for console/RCON).
  * @param target    Target client index (0 if none).
  * @param message   Formatted action description.
  * @return          True if the log entry was written successfully, false otherwise.
  */
-bool WriteAdminLog(Handle source, Identity ident, int client, int target, const char[] message)
+bool WriteAdminLog(const char[] logtag, int client, int target, const char[] message)
 {
-    char logtag[PLATFORM_MAX_PATH];
-    ResolvePluginTag(source, ident, logtag, sizeof(logtag));
-
     char executorPrefix[MAX_NAME_LENGTH + 32];
 
     if (client == 0)
@@ -932,6 +1137,7 @@ bool WriteAdminLog(Handle source, Identity ident, int client, int target, const 
 
     return WriteLogLine("[%s]%s %s", logtag, executorPrefix, message);
 }
+
 
 /**
  * Resolves the source plugin's filename tag using a fast-path last-handle cache
@@ -1075,7 +1281,15 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
         return Plugin_Continue;
     }
 
-    if (!WriteAdminLog(source, ident, client, target, message))
+    char logtag[PLATFORM_MAX_PATH];
+    ResolvePluginTag(source, ident, logtag, sizeof(logtag));
+
+    if (IsPluginIgnored(logtag))
+    {
+        return Plugin_Continue;
+    }
+
+    if (!WriteAdminLog(logtag, client, target, message))
     {
         return Plugin_Continue;
     }
