@@ -88,7 +88,9 @@ public void OnPluginStart()
         "Delete admin log files older than this many days on boot and midnight rollover (0 = Disable).",
         FCVAR_NONE,
         true,
-        0.0
+        0.0,
+        true,
+        30.0
     );
 
     g_cvLogConsole = CreateConVar(
