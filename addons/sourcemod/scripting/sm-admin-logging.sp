@@ -239,7 +239,8 @@ public void OnClientAuthorized(int client, const char[] auth)
 
 /**
  * Called when a client enters the game. Refreshes their cached display name
- * once userinfo replication is complete.
+ * once userinfo replication is complete and upgrades their cached SteamIDs to
+ * Steam-validated IDs if available.
  *
  * @param client    Client index.
  */
@@ -248,6 +249,7 @@ public void OnClientPutInServer(int client)
     if (!IsFakeClient(client))
     {
         GetClientName(client, g_sClientName[client], sizeof(g_sClientName[]));
+        CacheClientAuth(client);
     }
 }
 
@@ -406,8 +408,9 @@ public void Event_PlayerChangeName(Event event, const char[] name, bool dontBroa
  * ============================================================================ */
 
 /**
- * Caches a client's SteamID64, SteamID3, SteamID2, and display name if not
- * already stored.
+ * Caches a client's SteamID64, SteamID3, SteamID2, and display name.
+ * Prefers Steam-validated IDs (validate = true) and overwrites earlier
+ * unvalidated IDs once Steam ticket verification completes.
  *
  * @param client    Client index.
  * @return          True if a valid SteamID64 is cached, false otherwise.
@@ -430,22 +433,27 @@ bool CacheClientAuth(int client)
         }
     }
 
-    if (g_sClientAuth64[client][0] != '\0')
+    /* Prefer Steam-validated ID; fall back to unvalidated only if not yet verified */
+    bool validated = GetClientAuthId(client, AuthId_SteamID64, g_sClientAuth64[client], sizeof(g_sClientAuth64[]), true);
+    if (!validated)
     {
-        return true;
+        if (g_sClientAuth64[client][0] != '\0')
+        {
+            return true;
+        }
+
+        if (!GetClientAuthId(client, AuthId_SteamID64, g_sClientAuth64[client], sizeof(g_sClientAuth64[]), false))
+        {
+            return false;
+        }
     }
 
-    if (!GetClientAuthId(client, AuthId_SteamID64, g_sClientAuth64[client], sizeof(g_sClientAuth64[]), false))
-    {
-        return false;
-    }
-
-    GetClientAuthId(client, AuthId_Steam3, g_sClientAuth3[client], sizeof(g_sClientAuth3[]), false);
+    GetClientAuthId(client, AuthId_Steam3, g_sClientAuth3[client], sizeof(g_sClientAuth3[]), validated);
 
     char auth2[MAX_STEAMID2_LENGTH];
-    if (GetClientAuthId(client, AuthId_Steam2, auth2, sizeof(auth2), false)
+    if (GetClientAuthId(client, AuthId_Steam2, auth2, sizeof(auth2), validated)
         && strncmp(auth2, "STEAM_", 6) == 0
-        && strlen(auth2) > 8)
+        && auth2[8] != '\0')
     {
         strcopy(g_sClientAuth2[client], sizeof(g_sClientAuth2[]), auth2);
     }
@@ -555,7 +563,8 @@ bool HasInvalidFolderChars(const char[] segment)
 
 /**
  * Sanitizes sm_al_log_dir by stripping empty/dot segments, blocking '..' path
- * traversal and illegal folder characters, and ensuring the directory exists.
+ * traversal and illegal folder characters, confining paths to 'logs/', and
+ * ensuring the directory exists.
  */
 void UpdateLogDirectory()
 {
@@ -571,30 +580,39 @@ void UpdateLogDirectory()
     char cleanDir[PLATFORM_MAX_PATH];
     int outLen = 0;
 
-    for (int i = 0; i < count; i++)
+    if (count < sizeof(segments))
     {
-        TrimString(segments[i]);
-        if (segments[i][0] == '\0' || StrEqual(segments[i], "."))
+        for (int i = 0; i < count; i++)
         {
-            continue;
-        }
+            TrimString(segments[i]);
+            if (segments[i][0] == '\0' || StrEqual(segments[i], "."))
+            {
+                continue;
+            }
 
-        if (StrContains(segments[i], "..") != -1 || HasInvalidFolderChars(segments[i]))
-        {
-            cleanDir[0] = '\0';
-            break;
-        }
+            if (StrContains(segments[i], "..") != -1 || HasInvalidFolderChars(segments[i]))
+            {
+                cleanDir[0] = '\0';
+                break;
+            }
 
-        if (outLen > 0 && outLen < sizeof(cleanDir) - 1)
-        {
-            cleanDir[outLen++] = '/';
-        }
+            if (outLen > 0 && outLen < sizeof(cleanDir) - 1)
+            {
+                cleanDir[outLen++] = '/';
+            }
 
-        outLen += strcopy(cleanDir[outLen], sizeof(cleanDir) - outLen, segments[i]);
+            outLen += strcopy(cleanDir[outLen], sizeof(cleanDir) - outLen, segments[i]);
+        }
     }
 
-    if (cleanDir[0] == '\0')
+    /* Confine custom log directories strictly under addons/sourcemod/logs/ */
+    if (cleanDir[0] == '\0' || (!StrEqual(cleanDir, "logs") && strncmp(cleanDir, "logs/", 5) != 0))
     {
+        if (cleanDir[0] != '\0')
+        {
+            LogError("Invalid sm_al_log_dir '%s' (must remain inside 'logs/'). Falling back to 'logs/admin_logging'.", cleanDir);
+        }
+
         strcopy(g_sLogDir, sizeof(g_sLogDir), "logs/admin_logging");
     }
     else
@@ -980,6 +998,15 @@ bool WriteLogLine(const char[] format, any ...)
     FormatTime(line, sizeof(line), "L %m/%d/%Y - %H:%M:%S: ");
     VFormat(line[24], sizeof(line) - 24, format, 2);
 
+    /* Sanitize control characters to prevent log injection/forging via player names or reasons */
+    for (int i = 24; line[i] != '\0'; i++)
+    {
+        if (line[i] == '\n' || line[i] == '\r' || line[i] == '\x1b')
+        {
+            line[i] = ' ';
+        }
+    }
+
     if (g_hAdminLogFile == null)
     {
         g_hAdminLogFile = OpenFile(g_sAdminLogPath, "a");
@@ -994,8 +1021,9 @@ bool WriteLogLine(const char[] format, any ...)
 
     /* Fallback if persistent file handle could not be opened (LogToFileEx prepends its own timestamp) */
     LogToFileEx(g_sAdminLogPath, "%s", line[24]);
-    return FileExists(g_sAdminLogPath);
+    return true;
 }
+
 
 /**
  * Global SourceMod forward invoked whenever a plugin or extension logs an
