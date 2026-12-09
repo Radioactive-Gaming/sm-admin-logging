@@ -31,6 +31,60 @@
 #assert MAX_LOG_LINE_LENGTH >= (24 + PLATFORM_MAX_PATH + MAX_SAFE_MESSAGE_LENGTH + (2 * MAX_NAME_LENGTH) + 128)
 
 /* ============================================================================
+ * Data Structures
+ * ============================================================================ */
+
+enum struct Player
+{
+    bool authValidated;                /**< True when cached SteamIDs for the slot are Steam-validated. */
+    char auth64[MAX_STEAMID64_LENGTH]; /**< Cached 64-bit SteamID string per client slot. */
+    char name[MAX_NAME_LENGTH];        /**< Cached display name per client slot. */
+
+    /**
+     * Efficiently resets all cached SteamID strings, validation state, and
+     * display name for a client slot using a static default struct copy.
+     */
+    void Reset()
+    {
+        static bool isInitialized;
+        static Player def;
+
+        if (!isInitialized)
+        {
+            def.authValidated = false;
+            def.auth64[0]     = '\0';
+            def.name[0]       = '\0';
+            isInitialized     = true;
+        }
+
+        this = def;
+    }
+
+    /**
+     * Formats the client's SteamID64 attribution string, prefixing unvalidated
+     * ticket IDs with "UNVALIDATED:" so they cannot masquerade as verified IDs.
+     *
+     * @param buffer    Output buffer.
+     * @param maxlen    Maximum length of output buffer.
+     */
+    void FormatAuthTag(char[] buffer, int maxlen)
+    {
+        if (this.auth64[0] == '\0')
+        {
+            strcopy(buffer, maxlen, "UNKNOWN");
+        }
+        else if (!this.authValidated)
+        {
+            FormatEx(buffer, maxlen, "UNVALIDATED:%s", this.auth64);
+        }
+        else
+        {
+            strcopy(buffer, maxlen, this.auth64);
+        }
+    }
+}
+
+/* ============================================================================
  * ConVars
  * ============================================================================ */
 
@@ -52,11 +106,8 @@ bool g_bKeepMainLog;                         /**< Cached boolean state of sm_al_
 bool g_bLogConsole;                          /**< Cached boolean state of sm_al_log_console. */
 bool g_bLogDirty;                            /**< True when buffered writes are pending disk flush. */
 bool g_bLogMapChanges;                       /**< Cached boolean state of sm_al_log_map_changes. */
-bool g_bClientAuthValidated[MAXPLAYERS + 1]; /**< True when cached SteamIDs for the slot are Steam-validated. */
 
 char g_sAdminLogPath[PLATFORM_MAX_PATH];                             /**< Full resolved path to the active daily log file. */
-char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];          /**< Cached 64-bit SteamID string per client slot. */
-char g_sClientName[MAXPLAYERS + 1][MAX_NAME_LENGTH];                 /**< Cached display name per client slot. */
 char g_sCurrentDate[16];                                             /**< Active calendar date formatted as YYYYMMDD. */
 char g_sDeferredErrors[MAX_DEFERRED_ERRORS][MAX_DEFERRED_ERROR_LEN]; /**< Deferred error queue emitted outside OnLogAction. */
 char g_sLogDir[PLATFORM_MAX_PATH];                                   /**< Sanitized log directory relative to addons/sourcemod/. */
@@ -74,6 +125,8 @@ int g_iNextMidnight;       /**< Unix timestamp of the next scheduled date rollov
 int g_iNextOpenRetry;      /**< Unix timestamp before which failed OpenFile/WriteLine retries are suppressed. */
 int g_iPrevLogDirCount;    /**< Number of valid entries in g_sPrevLogDirs. */
 int g_iSmRootLen;          /**< Character length of the resolved addons/sourcemod/ root path. */
+
+Player g_Player[MAXPLAYERS + 1]; /**< Cached SteamID and display name state per client slot. */
 
 StringMap g_smIgnoredPlugins; /**< Set of lowercased relative plugin paths excluded via sm_al_ignore_plugins. */
 
@@ -280,7 +333,7 @@ public void OnMapStart()
  */
 public void OnClientConnected(int client)
 {
-    ClearClientAuth(client);
+    g_Player[client].Reset();
 }
 
 /**
@@ -293,7 +346,7 @@ public void OnClientConnected(int client)
  */
 public void OnClientDisconnect_Post(int client)
 {
-    ClearClientAuth(client);
+    g_Player[client].Reset();
 }
 
 /**
@@ -305,7 +358,7 @@ public void OnClientDisconnect_Post(int client)
  */
 public void OnClientAuthorized(int client, const char[] auth)
 {
-    ClearClientAuth(client);
+    g_Player[client].Reset();
     CacheClientAuth(client);
 }
 
@@ -320,7 +373,7 @@ public void OnClientPutInServer(int client)
 {
     if (!IsFakeClient(client))
     {
-        GetClientName(client, g_sClientName[client], sizeof(g_sClientName[]));
+        GetClientName(client, g_Player[client].name, sizeof(g_Player[client].name));
         CacheClientAuth(client);
     }
 }
@@ -709,7 +762,7 @@ public void Event_PlayerChangeName(Event event, const char[] name, bool dontBroa
 
     if (client > 0 && client <= MaxClients && !IsFakeClient(client))
     {
-        event.GetString("newname", g_sClientName[client], sizeof(g_sClientName[]));
+        event.GetString("newname", g_Player[client].name, sizeof(g_Player[client].name));
     }
 }
 
@@ -795,14 +848,14 @@ bool CacheClientAuth(int client)
         return false;
     }
 
-    if (g_sClientName[client][0] == '\0' && IsClientConnected(client))
+    if (g_Player[client].name[0] == '\0' && IsClientConnected(client))
     {
         char name[MAX_NAME_LENGTH];
         GetClientName(client, name, sizeof(name));
 
         if (name[0] != '\0' && !StrEqual(name, "unconnected"))
         {
-            strcopy(g_sClientName[client], sizeof(g_sClientName[]), name);
+            strcopy(g_Player[client].name, sizeof(g_Player[client].name), name);
         }
     }
 
@@ -811,7 +864,7 @@ bool CacheClientAuth(int client)
 
     if (!validated)
     {
-        if (g_bClientAuthValidated[client] && g_sClientAuth64[client][0] != '\0')
+        if (g_Player[client].authValidated && g_Player[client].auth64[0] != '\0')
         {
             return true;
         }
@@ -822,34 +875,10 @@ bool CacheClientAuth(int client)
         }
     }
 
-    strcopy(g_sClientAuth64[client], sizeof(g_sClientAuth64[]), auth64);
-    g_bClientAuthValidated[client] = validated;
+    strcopy(g_Player[client].auth64, sizeof(g_Player[client].auth64), auth64);
+    g_Player[client].authValidated = validated;
 
     return true;
-}
-
-/**
- * Formats a client's SteamID64 attribution string, prefixing unvalidated
- * ticket IDs with "UNVALIDATED:" so they cannot masquerade as verified IDs.
- *
- * @param client    Client index.
- * @param buffer    Output buffer.
- * @param maxlen    Maximum length of output buffer.
- */
-void FormatClientAuthTag(int client, char[] buffer, int maxlen)
-{
-    if (g_sClientAuth64[client][0] == '\0')
-    {
-        strcopy(buffer, maxlen, "UNKNOWN");
-    }
-    else if (!g_bClientAuthValidated[client])
-    {
-        FormatEx(buffer, maxlen, "UNVALIDATED:%s", g_sClientAuth64[client]);
-    }
-    else
-    {
-        strcopy(buffer, maxlen, g_sClientAuth64[client]);
-    }
 }
 
 /**
@@ -889,18 +918,6 @@ void SanitizeLogField(const char[] src, char[] dest, int maxlen)
             dest[i] = '_';
         }
     }
-}
-
-/**
- * Clears all cached SteamID strings, validation state, and display name for a client slot.
- *
- * @param client    Client index.
- */
-void ClearClientAuth(int client)
-{
-    g_bClientAuthValidated[client] = false;
-    g_sClientAuth64[client][0]     = '\0';
-    g_sClientName[client][0]       = '\0';
 }
 
 /**
@@ -1483,16 +1500,16 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
             GetClientName(client, rawClientName, sizeof(rawClientName));
             if (rawClientName[0] != '\0' && !StrEqual(rawClientName, "unconnected"))
             {
-                strcopy(g_sClientName[client], sizeof(g_sClientName[]), rawClientName);
+                strcopy(g_Player[client].name, sizeof(g_Player[client].name), rawClientName);
             }
-            else if (g_sClientName[client][0] != '\0')
+            else if (g_Player[client].name[0] != '\0')
             {
-                strcopy(rawClientName, sizeof(rawClientName), g_sClientName[client]);
+                strcopy(rawClientName, sizeof(rawClientName), g_Player[client].name);
             }
         }
-        else if (g_sClientName[client][0] != '\0')
+        else if (g_Player[client].name[0] != '\0')
         {
-            strcopy(rawClientName, sizeof(rawClientName), g_sClientName[client]);
+            strcopy(rawClientName, sizeof(rawClientName), g_Player[client].name);
         }
         else
         {
@@ -1503,7 +1520,7 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
         SanitizeLogField(rawClientName, safeClientName, sizeof(safeClientName));
 
         char clientAuth[MAX_STEAMID64_LENGTH + 16];
-        FormatClientAuthTag(client, clientAuth, sizeof(clientAuth));
+        g_Player[client].FormatAuthTag(clientAuth, sizeof(clientAuth));
 
         FormatEx(
             executorPrefix,
@@ -1528,11 +1545,11 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
 
         if (rawTargetName[0] != '\0' && !StrEqual(rawTargetName, "unconnected"))
         {
-            strcopy(g_sClientName[target], sizeof(g_sClientName[]), rawTargetName);
+            strcopy(g_Player[target].name, sizeof(g_Player[target].name), rawTargetName);
         }
-        else if (g_sClientName[target][0] != '\0')
+        else if (g_Player[target].name[0] != '\0')
         {
-            strcopy(rawTargetName, sizeof(rawTargetName), g_sClientName[target]);
+            strcopy(rawTargetName, sizeof(rawTargetName), g_Player[target].name);
         }
 
         char safeTargetName[MAX_NAME_LENGTH];
@@ -1545,7 +1562,7 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
         }
         else
         {
-            FormatClientAuthTag(target, targetAuth, sizeof(targetAuth));
+            g_Player[target].FormatAuthTag(targetAuth, sizeof(targetAuth));
         }
 
         return WriteLogLine(
