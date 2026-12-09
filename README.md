@@ -80,7 +80,7 @@ L 12/07/2026 - 23:18:45: [basecommands.smx] [CONSOLE] "Console<0><Console><Conso
 
 | Test Case | Steps | Expected Result |
 | :--- | :--- | :--- |
-| **Default Startup** | Load `sm-admin-logging.smx` with no existing `.cfg` file. Trigger an admin action or map change. | `cfg/sourcemod/sm-admin-logging.cfg` is auto-generated and `addons/sourcemod/logs/admin_logging/LYYYYMMDD.log` is created. |
+| **Default Startup** | Load `sm-admin-logging.smx` with no existing `.cfg` file. Trigger an admin action or map change. | `cfg/sourcemod/plugin.sm-admin-logging.cfg` is auto-generated and `addons/sourcemod/logs/admin_logging/LYYYYMMDD.log` is created. |
 | **Path Traversal Guard** | Set `sm_al_log_dir "../outside"` via RCON. | An error is logged and the directory safely falls back to `logs/admin_logging`. |
 | **Reserved Device Names** | Set `sm_al_log_dir "logs/CON"` or `"logs/NUL.txt"` via RCON. | An error is logged and the directory safely falls back to `logs/admin_logging`. |
 | **Root Logs Protection** | Set `sm_al_log_dir "logs"` and run `sm_al_clean`. | Standard SourceMod `L*.log` files in the root `logs/` folder are untouched. |
