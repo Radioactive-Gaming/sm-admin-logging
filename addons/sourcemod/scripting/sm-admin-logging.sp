@@ -36,21 +36,25 @@
 
 enum struct Player
 {
+    int index;                         /**< Client slot index (1 to MaxClients). */
     bool authValidated;                /**< True when cached SteamIDs for the slot are Steam-validated. */
     char auth64[MAX_STEAMID64_LENGTH]; /**< Cached 64-bit SteamID string per client slot. */
     char name[MAX_NAME_LENGTH];        /**< Cached display name per client slot. */
 
     /**
      * Efficiently resets all cached SteamID strings, validation state, and
-     * display name for a client slot using a static default struct copy.
+     * display name for a client slot while preserving its client index.
      */
     void Reset()
     {
+        int savedIndex = this.index;
+
         static bool isInitialized;
         static Player def;
 
         if (!isInitialized)
         {
+            def.index         = 0;
             def.authValidated = false;
             def.auth64[0]     = '\0';
             def.name[0]       = '\0';
@@ -58,6 +62,73 @@ enum struct Player
         }
 
         this = def;
+        this.index = savedIndex;
+    }
+
+    /**
+     * Caches the client's SteamID64 and display name.
+     * Uses temporary buffers before committing so a transient false return from
+     * GetClientAuthId(..., true) cannot overwrite previously validated SteamIDs.
+     *
+     * @return          True if a valid SteamID64 is cached, false otherwise.
+     */
+    bool CacheClientAuth()
+    {
+        if (IsFakeClient(this.index))
+        {
+            return false;
+        }
+
+        if (this.name[0] == '\0' && IsClientConnected(this.index))
+        {
+            char name[MAX_NAME_LENGTH];
+            GetClientName(this.index, name, sizeof(name));
+
+            if (name[0] != '\0' && !StrEqual(name, "unconnected"))
+            {
+                strcopy(this.name, sizeof(this.name), name);
+            }
+        }
+
+        char auth64[MAX_STEAMID64_LENGTH];
+        bool validated = GetClientAuthId(this.index, AuthId_SteamID64, auth64, sizeof(auth64), true);
+
+        if (!validated)
+        {
+            if (this.authValidated && this.auth64[0] != '\0')
+            {
+                return true;
+            }
+
+            if (!GetClientAuthId(this.index, AuthId_SteamID64, auth64, sizeof(auth64), false))
+            {
+                return false;
+            }
+        }
+
+        strcopy(this.auth64, sizeof(this.auth64), auth64);
+        this.authValidated = validated;
+
+        return true;
+    }
+
+    /**
+     * Checks whether the client qualifies for admin action logging based on
+     * minFlags (if non-zero) or SourceMod admin/flag assignment.
+     *
+     * @param minFlags  Required admin flag bitmask (0 = any admin entry or flag).
+     * @return          True if the client's actions should be logged.
+     */
+    bool IsLoggableAdmin(int minFlags)
+    {
+        int flags = GetUserFlagBits(this.index);
+
+        if (minFlags != 0)
+        {
+            return ((flags & ADMFLAG_ROOT) != 0 || (flags & minFlags) != 0);
+        }
+
+        return (GetUserAdmin(this.index) != INVALID_ADMIN_ID || flags != 0);
     }
 
     /**
@@ -268,12 +339,14 @@ public void OnPluginStart()
     AutoExecConfig(true, "sm-admin-logging");
     UpdateDateAndPaths();
 
-    /* Cache SteamIDs (validated or unvalidated) for any players already connected on late-load */
+    /* Initialize client slot indices and cache SteamIDs on late-load */
     for (int i = 1; i <= MaxClients; i++)
     {
+        g_Player[i].index = i;
+
         if (IsClientConnected(i) && !IsFakeClient(i))
         {
-            CacheClientAuth(i);
+            g_Player[i].CacheClientAuth();
         }
     }
 }
@@ -359,7 +432,7 @@ public void OnClientDisconnect_Post(int client)
 public void OnClientAuthorized(int client, const char[] auth)
 {
     g_Player[client].Reset();
-    CacheClientAuth(client);
+    g_Player[client].CacheClientAuth();
 }
 
 /**
@@ -374,7 +447,7 @@ public void OnClientPutInServer(int client)
     if (!IsFakeClient(client))
     {
         GetClientName(client, g_Player[client].name, sizeof(g_Player[client].name));
-        CacheClientAuth(client);
+        g_Player[client].CacheClientAuth();
     }
 }
 
@@ -834,54 +907,6 @@ public Action Command_CleanAdminLogs(int client, int args)
  * ============================================================================ */
 
 /**
- * Caches a client's SteamID64 and display name.
- * Uses temporary buffers before committing so a transient false return from
- * GetClientAuthId(..., true) cannot overwrite previously validated SteamIDs.
- *
- * @param client    Client index.
- * @return          True if a valid SteamID64 is cached, false otherwise.
- */
-bool CacheClientAuth(int client)
-{
-    if (IsFakeClient(client))
-    {
-        return false;
-    }
-
-    if (g_Player[client].name[0] == '\0' && IsClientConnected(client))
-    {
-        char name[MAX_NAME_LENGTH];
-        GetClientName(client, name, sizeof(name));
-
-        if (name[0] != '\0' && !StrEqual(name, "unconnected"))
-        {
-            strcopy(g_Player[client].name, sizeof(g_Player[client].name), name);
-        }
-    }
-
-    char auth64[MAX_STEAMID64_LENGTH];
-    bool validated = GetClientAuthId(client, AuthId_SteamID64, auth64, sizeof(auth64), true);
-
-    if (!validated)
-    {
-        if (g_Player[client].authValidated && g_Player[client].auth64[0] != '\0')
-        {
-            return true;
-        }
-
-        if (!GetClientAuthId(client, AuthId_SteamID64, auth64, sizeof(auth64), false))
-        {
-            return false;
-        }
-    }
-
-    strcopy(g_Player[client].auth64, sizeof(g_Player[client].auth64), auth64);
-    g_Player[client].authValidated = validated;
-
-    return true;
-}
-
-/**
  * Copies and sanitizes an untrusted string in a single pass:
  * - Preserves UTF-8 character boundaries on truncation.
  * - Replaces bracket/parenthesis delimiters ('[', ']', '<', '>', '(', ')') with '_'.
@@ -918,25 +943,6 @@ void SanitizeLogField(const char[] src, char[] dest, int maxlen)
             dest[i] = '_';
         }
     }
-}
-
-/**
- * Checks whether a client qualifies for admin action logging based on
- * sm_al_min_flags (if set) or SourceMod admin/flag assignment.
- *
- * @param client    Client index.
- * @return          True if the client's actions should be logged.
- */
-bool IsClientLoggableAdmin(int client)
-{
-    int flags = GetUserFlagBits(client);
-
-    if (g_iMinFlags != 0)
-    {
-        return ((flags & ADMFLAG_ROOT) != 0 || (flags & g_iMinFlags) != 0);
-    }
-
-    return (GetUserAdmin(client) != INVALID_ADMIN_ID || flags != 0);
 }
 
 /* ============================================================================
@@ -1490,7 +1496,7 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
 
         if (clientConnected)
         {
-            CacheClientAuth(client);
+            g_Player[client].CacheClientAuth();
         }
 
         char rawClientName[MAX_NAME_LENGTH];
@@ -1537,7 +1543,7 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
 
         if (!isBot)
         {
-            CacheClientAuth(target);
+            g_Player[target].CacheClientAuth();
         }
 
         char rawTargetName[MAX_NAME_LENGTH];
@@ -1818,7 +1824,7 @@ Action HandleLogAction(Handle source, Identity ident, int client, int target, co
             return Plugin_Continue;
         }
     }
-    else if (IsFakeClient(client) || !IsClientLoggableAdmin(client))
+    else if (IsFakeClient(client) || !g_Player[client].IsLoggableAdmin(g_iMinFlags))
     {
         return Plugin_Continue;
     }
