@@ -12,20 +12,29 @@
 
 #include <sourcemod>
 
-#define MAX_STEAMID2_LENGTH     24
-#define MAX_STEAMID3_LENGTH     24
 #define MAX_STEAMID64_LENGTH    18
+#define MAX_PREV_LOG_DIRS       8
+#define MAX_SAFE_MESSAGE_LENGTH 1024
+#define MAX_LOG_LINE_LENGTH     2048
+#define MAX_DEFERRED_ERRORS     8
+#define MAX_DEFERRED_ERROR_LEN  256
+#define MAX_LOG_ACTION_DEPTH    4
 #define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, Burlindw, TheOGCaptainUndies"
 #define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file."
 #define PLUGIN_NAME             "Admin logging"
 #define PLUGIN_URL              "https://github.com/Radioactive-Gaming/sm-admin-logging"
-#define PLUGIN_VERSION          "2.0.0"
+#define PLUGIN_VERSION          "2.0.1"
+
+/* Compile-time guard ensuring MAX_LOG_LINE_LENGTH can always hold the 24-byte
+ * timestamp prefix, plugin tag, executor tag, MAX_SAFE_MESSAGE_LENGTH payload,
+ * and target attribution suffix without truncating trailing target metadata. */
+#assert MAX_LOG_LINE_LENGTH >= (24 + PLATFORM_MAX_PATH + MAX_SAFE_MESSAGE_LENGTH + (2 * MAX_NAME_LENGTH) + 128)
 
 /* ============================================================================
  * ConVars
  * ============================================================================ */
 
-ConVar g_cvIgnorePlugins; /**< Comma-separated plugin filenames excluded from admin logging. */
+ConVar g_cvIgnorePlugins; /**< Comma-separated plugin paths excluded from admin logging. */
 ConVar g_cvKeepMainLog;   /**< Whether to mirror admin actions to the main SourceMod log. */
 ConVar g_cvLogConsole;    /**< Whether to include console and RCON actions in the admin log. */
 ConVar g_cvLogDir;        /**< Target directory relative to addons/sourcemod/ for log files. */
@@ -37,34 +46,36 @@ ConVar g_cvMinFlags;      /**< Minimum admin flag letters required to log a play
  * Globals
  * ============================================================================ */
 
-bool g_bConfigsExecuted; /**< True once initial cfg/sourcemod/ config execution completes. */
-bool g_bKeepMainLog;     /**< Cached boolean state of sm_al_keep_main_log. */
-bool g_bLogConsole;      /**< Cached boolean state of sm_al_log_console. */
-bool g_bLogDirty;        /**< True when buffered writes are pending disk flush. */
-bool g_bLogMapChanges;   /**< Cached boolean state of sm_al_log_map_changes. */
+bool g_bConfigsExecuted;                     /**< True once initial cfg/sourcemod/ config execution completes. */
+bool g_bFlushDegraded;                       /**< True when the most recent disk flush failed, forcing main-log fallback. */
+bool g_bKeepMainLog;                         /**< Cached boolean state of sm_al_keep_main_log. */
+bool g_bLogConsole;                          /**< Cached boolean state of sm_al_log_console. */
+bool g_bLogDirty;                            /**< True when buffered writes are pending disk flush. */
+bool g_bLogMapChanges;                       /**< Cached boolean state of sm_al_log_map_changes. */
+bool g_bClientAuthValidated[MAXPLAYERS + 1]; /**< True when cached SteamIDs for the slot are Steam-validated. */
 
-char g_sAdminLogPath[PLATFORM_MAX_PATH];                        /**< Full resolved path to the active daily log file. */
-char g_sClientAuth2[MAXPLAYERS + 1][MAX_STEAMID2_LENGTH];       /**< Cached SteamID2 string per client slot. */
-char g_sClientAuth3[MAXPLAYERS + 1][MAX_STEAMID3_LENGTH];       /**< Cached SteamID3 string per client slot. */
-char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];     /**< Cached 64-bit SteamID string per client slot. */
-char g_sClientName[MAXPLAYERS + 1][MAX_NAME_LENGTH];            /**< Cached display name per client slot. */
-char g_sCurrentDate[16];                                        /**< Active calendar date formatted as YYYYMMDD. */
-char g_sLastPluginTag[PLATFORM_MAX_PATH];                       /**< Cached filename tag for g_hLastPluginSource. */
-char g_sLogDir[PLATFORM_MAX_PATH];                              /**< Sanitized log directory relative to addons/sourcemod/. */
-char g_sPrevLogDir[PLATFORM_MAX_PATH];                          /**< Previous log directory preserved for retention cleanup. */
+char g_sAdminLogPath[PLATFORM_MAX_PATH];                             /**< Full resolved path to the active daily log file. */
+char g_sClientAuth64[MAXPLAYERS + 1][MAX_STEAMID64_LENGTH];          /**< Cached 64-bit SteamID string per client slot. */
+char g_sClientName[MAXPLAYERS + 1][MAX_NAME_LENGTH];                 /**< Cached display name per client slot. */
+char g_sCurrentDate[16];                                             /**< Active calendar date formatted as YYYYMMDD. */
+char g_sDeferredErrors[MAX_DEFERRED_ERRORS][MAX_DEFERRED_ERROR_LEN]; /**< Deferred error queue emitted outside OnLogAction. */
+char g_sLogDir[PLATFORM_MAX_PATH];                                   /**< Sanitized log directory relative to addons/sourcemod/. */
+char g_sPrevLogDirs[MAX_PREV_LOG_DIRS][PLATFORM_MAX_PATH];           /**< Bounded history of previous log directories for retention cleanup. */
 
 File g_hAdminLogFile; /**< Persistent file handle for the active daily admin log. */
 
-Handle g_hFlushTimer;       /**< Repeating timer handle that flushes buffered log writes. */
-Handle g_hLastPluginSource; /**< Handle of the most recently resolved plugin source. */
+Handle g_hFlushTimer; /**< Repeating timer handle that flushes buffered log writes. */
 
-int g_iMaxLogDays;   /**< Cached integer value of sm_al_max_days. */
-int g_iMinFlags;     /**< Parsed admin flag bitmask from sm_al_min_flags. */
-int g_iNextMidnight; /**< Unix timestamp of the next scheduled date rollover check. */
-int g_iSmRootLen;    /**< Character length of the resolved addons/sourcemod/ root path. */
+int g_iDeferredErrorCount; /**< Number of pending error strings in g_sDeferredErrors. */
+int g_iLogActionDepth;     /**< Current re-entrancy recursion depth inside OnLogAction. */
+int g_iMaxLogDays;         /**< Cached integer value of sm_al_max_days. */
+int g_iMinFlags;           /**< Parsed admin flag bitmask from sm_al_min_flags. */
+int g_iNextMidnight;       /**< Unix timestamp of the next scheduled date rollover check. */
+int g_iNextOpenRetry;      /**< Unix timestamp before which failed OpenFile/WriteLine retries are suppressed. */
+int g_iPrevLogDirCount;    /**< Number of valid entries in g_sPrevLogDirs. */
+int g_iSmRootLen;          /**< Character length of the resolved addons/sourcemod/ root path. */
 
-StringMap g_smIgnoredPlugins; /**< Set of lowercased plugin filenames excluded via sm_al_ignore_plugins. */
-StringMap g_smPluginNames; /**< Cache mapping plugin handle hex strings to filenames. */
+StringMap g_smIgnoredPlugins; /**< Set of lowercased relative plugin paths excluded via sm_al_ignore_plugins. */
 
 /* ============================================================================
  * Plugin Metadata
@@ -100,7 +111,7 @@ public void OnPluginStart()
     g_cvIgnorePlugins = CreateConVar(
         "sm_al_ignore_plugins",
         "",
-        "Comma-separated list of plugin filenames to exclude from admin logging (e.g. 'afk_manager.smx,mapchooser.smx').",
+        "Comma-separated list of exact relative plugin paths under addons/sourcemod/plugins/ to exclude from admin logging (e.g. 'afk_manager.smx,custom/mapchooser.smx').",
         FCVAR_NONE
     );
 
@@ -164,13 +175,12 @@ public void OnPluginStart()
 
     /* Initialize cached ConVar values and directory paths */
     char smRoot[PLATFORM_MAX_PATH];
-    g_iSmRootLen    = BuildPath(Path_SM, smRoot, sizeof(smRoot), "");
-    g_bKeepMainLog  = g_cvKeepMainLog.BoolValue;
-    g_bLogConsole   = g_cvLogConsole.BoolValue;
-    g_bLogMapChanges = g_cvLogMapChanges.BoolValue;
-    g_iMaxLogDays   = g_cvMaxLogDays.IntValue;
+    g_iSmRootLen       = BuildPath(Path_SM, smRoot, sizeof(smRoot), "");
+    g_bKeepMainLog     = g_cvKeepMainLog.BoolValue;
+    g_bLogConsole      = g_cvLogConsole.BoolValue;
+    g_bLogMapChanges   = g_cvLogMapChanges.BoolValue;
+    g_iMaxLogDays      = g_cvMaxLogDays.IntValue;
     g_smIgnoredPlugins = new StringMap();
-    g_smPluginNames = new StringMap();
 
     UpdateIgnoredPlugins();
     UpdateMinFlags();
@@ -205,10 +215,10 @@ public void OnPluginStart()
     AutoExecConfig(true, "sm-admin-logging");
     UpdateDateAndPaths();
 
-    /* Cache SteamIDs for any players already connected on late-load */
+    /* Cache SteamIDs (validated or unvalidated) for any players already connected on late-load */
     for (int i = 1; i <= MaxClients; i++)
     {
-        if (IsClientConnected(i) && !IsFakeClient(i) && IsClientAuthorized(i))
+        if (IsClientConnected(i) && !IsFakeClient(i))
         {
             CacheClientAuth(i);
         }
@@ -226,14 +236,7 @@ public void OnConfigsExecuted()
     if (!g_bConfigsExecuted)
     {
         g_bConfigsExecuted = true;
-
-        int now = GetTime();
-        CleanOldLogsInDir(g_sLogDir, now);
-
-        if (g_sPrevLogDir[0] != '\0' && !StrEqual(g_sPrevLogDir, g_sLogDir))
-        {
-            CleanOldLogsInDir(g_sPrevLogDir, now);
-        }
+        CleanAllTrackedLogDirs(GetTime());
     }
 
     if (g_hFlushTimer == null)
@@ -245,7 +248,7 @@ public void OnConfigsExecuted()
 /**
  * Called when the map starts. Checks whether the calendar date has rolled
  * past midnight, updates the active log file path if needed, and optionally
- * logs a map-start marker.
+ * logs a map-start marker via WriteAdminLog for consistent SIEM schema formatting.
  */
 public void OnMapStart()
 {
@@ -262,7 +265,10 @@ public void OnMapStart()
         char logtag[PLATFORM_MAX_PATH];
         ResolvePluginTag(GetMyHandle(), Identity_Plugin, logtag, sizeof(logtag));
 
-        WriteLogLine("[%s] Map started: %s", logtag, mapName);
+        char msg[PLATFORM_MAX_PATH + 32];
+        FormatEx(msg, sizeof(msg), "Map started: %s", mapName);
+
+        WriteAdminLog(logtag, 0, 0, msg);
     }
 }
 
@@ -273,6 +279,19 @@ public void OnMapStart()
  * @param client    Client index.
  */
 public void OnClientConnected(int client)
+{
+    ClearClientAuth(client);
+}
+
+/**
+ * Called after a client disconnects from the server (after all plugins'
+ * OnClientDisconnect forwards have completed). Clears cached SteamIDs and
+ * display name so mid-disconnect admin actions retain accurate attribution
+ * while future slot occupants cannot inherit stale data.
+ *
+ * @param client    Client index.
+ */
+public void OnClientDisconnect_Post(int client)
 {
     ClearClientAuth(client);
 }
@@ -307,38 +326,64 @@ public void OnClientPutInServer(int client)
 }
 
 /**
- * Called when any plugin is unloaded. Evicts the unloaded plugin's cached
- * filename from g_smPluginNames and fast-path cache to prevent Handle reuse.
- *
- * @param plugin    Handle of the unloaded plugin.
- */
-public void OnNotifyPluginUnloaded(Handle plugin)
-{
-    if (plugin == g_hLastPluginSource)
-    {
-        g_hLastPluginSource = null;
-        g_sLastPluginTag[0] = '\0';
-    }
-
-    if (g_smPluginNames != null)
-    {
-        char key[16];
-        FormatEx(key, sizeof(key), "%08x", view_as<int>(plugin));
-        g_smPluginNames.Remove(key);
-    }
-}
-
-/**
  * Called when the plugin is about to be unloaded. Stops the periodic flush
- * timer, flushes and closes the open log file, and frees the plugin name cache.
+ * timer, flushes and closes the open log file, and frees the ignored plugins map.
  */
 public void OnPluginEnd()
 {
     delete g_hFlushTimer;
+    FlushDeferredErrors();
     CloseAdminLogFile();
-    g_hLastPluginSource = null;
-    delete g_smPluginNames;
     delete g_smIgnoredPlugins;
+}
+
+/* ============================================================================
+ * Deferred Error Helpers
+ * ============================================================================ */
+
+/**
+ * Logs an error immediately if outside OnLogAction, or queues it for flush
+ * once OnLogAction returns or on the periodic timer so LogError() cannot
+ * trigger re-entrant OnLogAction callbacks that bypass logging.
+ *
+ * @param format    Formatting rules string.
+ * @param ...       Variable number of format parameters.
+ */
+void ReportLogErrorSafe(const char[] format, any ...)
+{
+    char formatted[MAX_DEFERRED_ERROR_LEN];
+    VFormat(formatted, sizeof(formatted), format, 2);
+
+    if (g_iLogActionDepth <= 0)
+    {
+        LogError("%s", formatted);
+        return;
+    }
+
+    if (g_iDeferredErrorCount < MAX_DEFERRED_ERRORS)
+    {
+        strcopy(g_sDeferredErrors[g_iDeferredErrorCount++], MAX_DEFERRED_ERROR_LEN, formatted);
+    }
+}
+
+/**
+ * Flushes any queued errors accumulated while inside OnLogAction.
+ */
+void FlushDeferredErrors()
+{
+    if (g_iLogActionDepth > 0 || g_iDeferredErrorCount <= 0)
+    {
+        return;
+    }
+
+    int count = g_iDeferredErrorCount;
+    g_iDeferredErrorCount = 0;
+
+    for (int i = 0; i < count; i++)
+    {
+        LogError("%s", g_sDeferredErrors[i]);
+        g_sDeferredErrors[i][0] = '\0';
+    }
 }
 
 /* ============================================================================
@@ -365,13 +410,7 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
 
         if (g_bConfigsExecuted && g_iMaxLogDays > 0 && (prevDays <= 0 || g_iMaxLogDays < prevDays))
         {
-            int now = GetTime();
-            CleanOldLogsInDir(g_sLogDir, now);
-
-            if (g_sPrevLogDir[0] != '\0' && !StrEqual(g_sPrevLogDir, g_sLogDir))
-            {
-                CleanOldLogsInDir(g_sPrevLogDir, now);
-            }
+            CleanAllTrackedLogDirs(GetTime());
         }
     }
     else if (convar == g_cvLogConsole)
@@ -384,19 +423,20 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     }
     else if (convar == g_cvLogDir)
     {
-        /* Preserve the initial directory across pre-config overrides so retention
-         * cleanup still purges expired files from the previous folder. */
-        if (g_sLogDir[0] != '\0' && (g_bConfigsExecuted || g_sPrevLogDir[0] == '\0'))
-        {
-            strcopy(g_sPrevLogDir, sizeof(g_sPrevLogDir), g_sLogDir);
-        }
+        char prevDir[PLATFORM_MAX_PATH];
+        strcopy(prevDir, sizeof(prevDir), g_sLogDir);
 
         UpdateLogDirectory();
         RebuildAdminLogPath();
 
-        if (g_bConfigsExecuted && g_sPrevLogDir[0] != '\0' && !StrEqual(g_sPrevLogDir, g_sLogDir))
+        if (!IsProtectedRootLogsDir(prevDir) && !StrEqual(prevDir, g_sLogDir, false))
         {
-            CleanOldLogsInDir(g_sPrevLogDir, GetTime());
+            TrackPreviousLogDir(prevDir);
+
+            if (g_bConfigsExecuted)
+            {
+                CleanOldLogsInDir(prevDir, GetTime());
+            }
         }
     }
     else if (convar == g_cvLogMapChanges)
@@ -411,8 +451,8 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
 
 /**
  * Parses sm_al_min_flags into a SourceMod admin flag bitmask.
- * Logs errors if invalid flag characters are encountered and fails closed to
- * ADMFLAG_ROOT if non-empty input yields no valid flag letters.
+ * Fails closed immediately to ADMFLAG_ROOT if any invalid flag character is
+ * encountered so typos never silently weaken the audit logging threshold.
  */
 void UpdateMinFlags()
 {
@@ -432,24 +472,115 @@ void UpdateMinFlags()
         AdminFlag flag;
         if (!FindFlagByChar(flagStr[i], flag))
         {
-            LogError("Invalid admin flag character '%c' in sm_al_min_flags ('%s'). Ignoring invalid characters.", flagStr[i], flagStr);
-            continue;
+            ReportLogErrorSafe("Invalid admin flag character '%c' in sm_al_min_flags ('%s'). Failing closed to requiring root ('z') flag.", flagStr[i], flagStr);
+            g_iMinFlags = ADMFLAG_ROOT;
+            return;
         }
         parsedFlags |= FlagToBit(flag);
-    }
-
-    if (parsedFlags == 0)
-    {
-        LogError("No valid admin flag letters found in sm_al_min_flags ('%s'). Falling back to requiring root ('z') flag.", flagStr);
-        parsedFlags = ADMFLAG_ROOT;
     }
 
     g_iMinFlags = parsedFlags;
 }
 
 /**
+ * Normalizes a relative path by converting backslashes, collapsing duplicate
+ * '//' and embedded '/./' segments, stripping leading slashes and './' prefixes,
+ * and removing trailing '/' or '/.' segments.
+ *
+ * @param rawPath   Input relative path.
+ * @param outPath   Normalized output buffer.
+ * @param maxlen    Maximum length of output buffer.
+ */
+void NormalizeRelativePath(const char[] rawPath, char[] outPath, int maxlen)
+{
+    strcopy(outPath, maxlen, rawPath);
+    TrimString(outPath);
+    ReplaceString(outPath, maxlen, "\\", "/");
+
+    while (ReplaceString(outPath, maxlen, "//", "/") > 0) {}
+    while (ReplaceString(outPath, maxlen, "/./", "/") > 0) {}
+
+    while (outPath[0] == '/' || (outPath[0] == '.' && outPath[1] == '/'))
+    {
+        if (outPath[0] == '/')
+        {
+            strcopy(outPath, maxlen, outPath[1]);
+        }
+        else
+        {
+            strcopy(outPath, maxlen, outPath[2]);
+        }
+    }
+
+    int len = strlen(outPath);
+    while (len > 0)
+    {
+        if (outPath[len - 1] == '/')
+        {
+            outPath[--len] = '\0';
+        }
+        else if (len >= 2 && outPath[len - 2] == '/' && outPath[len - 1] == '.')
+        {
+            len -= 2;
+            outPath[len] = '\0';
+        }
+        else
+        {
+            break;
+        }
+    }
+}
+
+/**
+ * Checks whether a relative directory path resolves to the protected root
+ * SourceMod 'logs' folder (or is empty / outside 'logs/'), preventing
+ * automated retention cleanup from ever purging core SourceMod logs.
+ *
+ * @param relDir    Directory relative to addons/sourcemod/.
+ * @return          True if the path must be protected from log cleanup.
+ */
+bool IsProtectedRootLogsDir(const char[] relDir)
+{
+    if (relDir[0] == '\0')
+    {
+        return true;
+    }
+
+    char norm[PLATFORM_MAX_PATH];
+    NormalizeRelativePath(relDir, norm, sizeof(norm));
+
+    if (norm[0] == '\0' || StrEqual(norm, ".") || StrEqual(norm, "logs", false))
+    {
+        return true;
+    }
+
+    return (strncmp(norm, "logs/", 5, false) != 0);
+}
+
+/**
+ * Normalizes a relative plugin path for consistent O(1) StringMap lookups by
+ * normalizing path separators/dot segments and lowercasing.
+ *
+ * @param rawPath   Input plugin path.
+ * @param outPath   Normalized output buffer.
+ * @param maxlen    Maximum length of output buffer.
+ */
+void NormalizePluginPath(const char[] rawPath, char[] outPath, int maxlen)
+{
+    NormalizeRelativePath(rawPath, outPath, maxlen);
+
+    for (int i = 0; outPath[i] != '\0'; i++)
+    {
+        outPath[i] = CharToLower(outPath[i]);
+    }
+}
+
+/**
  * Parses sm_al_ignore_plugins into g_smIgnoredPlugins as lowercased keys for
- * fast O(1) plugin exclusion lookups.
+ * fast O(1) exact relative path plugin exclusion lookups.
+ * Discards any trailing partial segment if the ConVar string hits the buffer
+ * limit so a mid-filename cutoff cannot accidentally ignore an unintended prefix.
+ * Automatically appends ".smx" if omitted by the administrator.
  */
 void UpdateIgnoredPlugins()
 {
@@ -460,39 +591,92 @@ void UpdateIgnoredPlugins()
 
     g_smIgnoredPlugins.Clear();
 
-    char rawList[512];
+    char rawList[2048];
     g_cvIgnorePlugins.GetString(rawList, sizeof(rawList));
-    TrimString(rawList);
+    int rawLen = strlen(rawList);
+    bool wasTruncated = (rawLen >= sizeof(rawList) - 1);
 
-    if (rawList[0] == '\0')
+    if (wasTruncated)
+    {
+        ReportLogErrorSafe("sm_al_ignore_plugins exceeds maximum length (%d bytes); discarding truncated trailing entry.", sizeof(rawList) - 1);
+
+        int lastComma = FindCharInString(rawList, ',', true);
+        if (lastComma == -1)
+        {
+            return;
+        }
+
+        rawList[lastComma] = '\0';
+    }
+
+    TrimString(rawList);
+    rawLen = strlen(rawList);
+
+    if (rawLen == 0)
     {
         return;
     }
 
-    char entries[32][PLATFORM_MAX_PATH];
-    int count = ExplodeString(rawList, ",", entries, sizeof(entries), sizeof(entries[]));
+    char entry[PLATFORM_MAX_PATH];
+    int pos = 0;
 
-    for (int i = 0; i < count; i++)
+    while (pos <= rawLen)
     {
-        TrimString(entries[i]);
-        if (entries[i][0] == '\0')
+        int nextComma = FindCharInString(rawList[pos], ',');
+        int segLen = (nextComma == -1) ? (rawLen - pos) : nextComma;
+
+        if (segLen >= sizeof(entry))
         {
-            continue;
+            ReportLogErrorSafe("Ignoring overly long entry in sm_al_ignore_plugins (exceeds %d characters).", sizeof(entry) - 1);
+        }
+        else if (segLen > 0)
+        {
+            strcopy(entry, segLen + 1, rawList[pos]);
+            TrimString(entry);
+
+            if (entry[0] != '\0')
+            {
+                NormalizePluginPath(entry, entry, sizeof(entry));
+
+                /* Append '.smx' automatically if omitted */
+                int entryLen = strlen(entry);
+                if (entryLen > 0 && (entryLen < 4 || !StrEqual(entry[entryLen - 4], ".smx")))
+                {
+                    if (entryLen + 4 < sizeof(entry))
+                    {
+                        StrCat(entry, sizeof(entry), ".smx");
+                    }
+                    else
+                    {
+                        ReportLogErrorSafe("Ignoring overly long entry in sm_al_ignore_plugins after '.smx' suffix (exceeds %d characters).", sizeof(entry) - 1);
+                        if (nextComma == -1)
+                        {
+                            break;
+                        }
+                        pos += nextComma + 1;
+                        continue;
+                    }
+                }
+
+                if (entry[0] != '\0')
+                {
+                    g_smIgnoredPlugins.SetValue(entry, 1);
+                }
+            }
         }
 
-        /* Normalize path separators and lowercase for case-insensitive matching */
-        ReplaceString(entries[i], sizeof(entries[]), "\\", "/");
-        for (int c = 0; entries[i][c] != '\0'; c++)
+        if (nextComma == -1)
         {
-            entries[i][c] = CharToLower(entries[i][c]);
+            break;
         }
 
-        g_smIgnoredPlugins.SetValue(entries[i], 1);
+        pos += nextComma + 1;
     }
 }
 
 /**
- * Checks whether a resolved plugin filename tag is listed in sm_al_ignore_plugins.
+ * Checks whether a resolved plugin filename tag matches an exact relative
+ * path entry in sm_al_ignore_plugins (case-insensitive).
  *
  * @param logtag    Resolved plugin filename (e.g. "afk_manager.smx" or "subdir/plugin.smx").
  * @return          True if the plugin is ignored, false otherwise.
@@ -505,28 +689,10 @@ bool IsPluginIgnored(const char[] logtag)
     }
 
     char normalized[PLATFORM_MAX_PATH];
-    strcopy(normalized, sizeof(normalized), logtag);
-    ReplaceString(normalized, sizeof(normalized), "\\", "/");
-
-    for (int i = 0; normalized[i] != '\0'; i++)
-    {
-        normalized[i] = CharToLower(normalized[i]);
-    }
+    NormalizePluginPath(logtag, normalized, sizeof(normalized));
 
     int dummy;
-    if (g_smIgnoredPlugins.GetValue(normalized, dummy))
-    {
-        return true;
-    }
-
-    /* Also match by basename if the plugin lives inside a subfolder (e.g. disabled/ or custom/) */
-    int slashPos = FindCharInString(normalized, '/', true);
-    if (slashPos != -1 && normalized[slashPos + 1] != '\0')
-    {
-        return g_smIgnoredPlugins.GetValue(normalized[slashPos + 1], dummy);
-    }
-
-    return false;
+    return g_smIgnoredPlugins.GetValue(normalized, dummy);
 }
 
 /**
@@ -569,9 +735,17 @@ public Action Command_FlushAdminLog(int client, int args)
 
     if (g_bLogDirty)
     {
-        g_hAdminLogFile.Flush();
-        g_bLogDirty = false;
-        ReplyToCommand(client, "[Admin Logging] Flushed buffered admin log entries to '%s'.", g_sAdminLogPath);
+        if (g_hAdminLogFile.Flush())
+        {
+            g_bLogDirty = false;
+            g_bFlushDegraded = false;
+            ReplyToCommand(client, "[Admin Logging] Flushed buffered admin log entries to '%s'.", g_sAdminLogPath);
+        }
+        else
+        {
+            LogError("Failed to flush admin log file '%s' to disk.", g_sAdminLogPath);
+            ReplyToCommand(client, "[Admin Logging] Error flushing admin log '%s' to disk.", g_sAdminLogPath);
+        }
     }
     else
     {
@@ -597,14 +771,7 @@ public Action Command_CleanAdminLogs(int client, int args)
         return Plugin_Handled;
     }
 
-    int now = GetTime();
-    int deleted = CleanOldLogsInDir(g_sLogDir, now);
-
-    if (g_sPrevLogDir[0] != '\0' && !StrEqual(g_sPrevLogDir, g_sLogDir))
-    {
-        deleted += CleanOldLogsInDir(g_sPrevLogDir, now);
-    }
-
+    int deleted = CleanAllTrackedLogDirs(GetTime());
     ReplyToCommand(client, "[Admin Logging] Cleanup complete: deleted %d expired log file(s) older than %d day(s).", deleted, g_iMaxLogDays);
     return Plugin_Handled;
 }
@@ -614,9 +781,9 @@ public Action Command_CleanAdminLogs(int client, int args)
  * ============================================================================ */
 
 /**
- * Caches a client's SteamID64, SteamID3, SteamID2, and display name.
- * Prefers Steam-validated IDs (validate = true) and overwrites earlier
- * unvalidated IDs once Steam ticket verification completes.
+ * Caches a client's SteamID64 and display name.
+ * Uses temporary buffers before committing so a transient false return from
+ * GetClientAuthId(..., true) cannot overwrite previously validated SteamIDs.
  *
  * @param client    Client index.
  * @return          True if a valid SteamID64 is cached, false otherwise.
@@ -639,87 +806,101 @@ bool CacheClientAuth(int client)
         }
     }
 
-    /* Prefer Steam-validated ID; fall back to unvalidated only if not yet verified */
-    bool validated = GetClientAuthId(client, AuthId_SteamID64, g_sClientAuth64[client], sizeof(g_sClientAuth64[]), true);
+    char auth64[MAX_STEAMID64_LENGTH];
+    bool validated = GetClientAuthId(client, AuthId_SteamID64, auth64, sizeof(auth64), true);
+
     if (!validated)
     {
-        if (g_sClientAuth64[client][0] != '\0')
+        if (g_bClientAuthValidated[client] && g_sClientAuth64[client][0] != '\0')
         {
             return true;
         }
 
-        if (!GetClientAuthId(client, AuthId_SteamID64, g_sClientAuth64[client], sizeof(g_sClientAuth64[]), false))
+        if (!GetClientAuthId(client, AuthId_SteamID64, auth64, sizeof(auth64), false))
         {
             return false;
         }
     }
 
-    GetClientAuthId(client, AuthId_Steam3, g_sClientAuth3[client], sizeof(g_sClientAuth3[]), validated);
-
-    char auth2[MAX_STEAMID2_LENGTH];
-    if (GetClientAuthId(client, AuthId_Steam2, auth2, sizeof(auth2), validated)
-        && strncmp(auth2, "STEAM_", 6) == 0
-        && auth2[8] != '\0')
-    {
-        strcopy(g_sClientAuth2[client], sizeof(g_sClientAuth2[]), auth2);
-    }
+    strcopy(g_sClientAuth64[client], sizeof(g_sClientAuth64[]), auth64);
+    g_bClientAuthValidated[client] = validated;
 
     return true;
 }
 
 /**
- * Checks whether any cached SteamID format (SteamID64, SteamID3, or SteamID2)
- * for the given client already appears inside the log message.
+ * Formats a client's SteamID64 attribution string, prefixing unvalidated
+ * ticket IDs with "UNVALIDATED:" so they cannot masquerade as verified IDs.
  *
  * @param client    Client index.
- * @param message   Formatted log message.
- * @return          True if any SteamID format for the client is present.
+ * @param buffer    Output buffer.
+ * @param maxlen    Maximum length of output buffer.
  */
-bool MessageHasClientAuth(int client, const char[] message)
+void FormatClientAuthTag(int client, char[] buffer, int maxlen)
 {
-    if (g_sClientAuth64[client][0] != '\0' && StrContains(message, g_sClientAuth64[client]) != -1)
+    if (g_sClientAuth64[client][0] == '\0')
     {
-        return true;
+        strcopy(buffer, maxlen, "UNKNOWN");
     }
-
-    if (g_sClientAuth3[client][0] != '\0' && StrContains(message, g_sClientAuth3[client]) != -1)
+    else if (!g_bClientAuthValidated[client])
     {
-        return true;
+        FormatEx(buffer, maxlen, "UNVALIDATED:%s", g_sClientAuth64[client]);
     }
-
-    if (g_sClientAuth2[client][0] != '\0')
+    else
     {
-        if (StrContains(message, g_sClientAuth2[client]) != -1)
-        {
-            return true;
-        }
-
-        /* Temporarily flip universe digit (STEAM_0: <-> STEAM_1:) in place to avoid stack copy */
-        char origDigit = g_sClientAuth2[client][6];
-        g_sClientAuth2[client][6] = (origDigit == '0') ? '1' : '0';
-        bool foundAlt = (StrContains(message, g_sClientAuth2[client]) != -1);
-        g_sClientAuth2[client][6] = origDigit;
-
-        if (foundAlt)
-        {
-            return true;
-        }
+        strcopy(buffer, maxlen, g_sClientAuth64[client]);
     }
-
-    return false;
 }
 
 /**
- * Clears all cached SteamID strings and display name for a client slot.
+ * Copies and sanitizes an untrusted string in a single pass:
+ * - Preserves UTF-8 character boundaries on truncation.
+ * - Replaces bracket/parenthesis delimiters ('[', ']', '<', '>', '(', ')') with '_'.
+ * - Replaces ASCII control characters (0x01-0x1F, 0x7F) with spaces.
+ *
+ * @param src       Source string.
+ * @param dest      Sanitized output buffer.
+ * @param maxlen    Maximum length of output buffer.
+ */
+void SanitizeLogField(const char[] src, char[] dest, int maxlen)
+{
+    if (maxlen <= 0)
+    {
+        return;
+    }
+
+    int copiedLen = strcopy(dest, maxlen, src);
+
+    if (copiedLen >= maxlen - 1)
+    {
+        TrimIncompleteUtf8(dest, 0, maxlen - 1);
+    }
+
+    for (int i = 0; dest[i] != '\0'; i++)
+    {
+        int ch = view_as<int>(dest[i]) & 0xFF;
+
+        if (ch < 0x20 || ch == 0x7F)
+        {
+            dest[i] = ' ';
+        }
+        else if (ch == '[' || ch == ']' || ch == '<' || ch == '>' || ch == '(' || ch == ')')
+        {
+            dest[i] = '_';
+        }
+    }
+}
+
+/**
+ * Clears all cached SteamID strings, validation state, and display name for a client slot.
  *
  * @param client    Client index.
  */
 void ClearClientAuth(int client)
 {
-    g_sClientAuth64[client][0] = '\0';
-    g_sClientAuth3[client][0]  = '\0';
-    g_sClientAuth2[client][0]  = '\0';
-    g_sClientName[client][0]   = '\0';
+    g_bClientAuthValidated[client] = false;
+    g_sClientAuth64[client][0]     = '\0';
+    g_sClientName[client][0]       = '\0';
 }
 
 /**
@@ -735,7 +916,7 @@ bool IsClientLoggableAdmin(int client)
 
     if (g_iMinFlags != 0)
     {
-        return ((flags & ADMFLAG_ROOT) != 0 || (flags & g_iMinFlags) == g_iMinFlags);
+        return ((flags & ADMFLAG_ROOT) != 0 || (flags & g_iMinFlags) != 0);
     }
 
     return (GetUserAdmin(client) != INVALID_ADMIN_ID || flags != 0);
@@ -744,6 +925,77 @@ bool IsClientLoggableAdmin(int client)
 /* ============================================================================
  * Directory Sanitization, Date Rollover & Log Rotation
  * ============================================================================ */
+
+/**
+ * Adds a prior log directory to the bounded in-memory tracking ring so
+ * runtime directory changes continue receiving retention sweeps.
+ *
+ * @param dir       Relative directory path.
+ */
+void TrackPreviousLogDir(const char[] dir)
+{
+    if (IsProtectedRootLogsDir(dir))
+    {
+        return;
+    }
+
+    char cleanDir[PLATFORM_MAX_PATH];
+    NormalizeRelativePath(dir, cleanDir, sizeof(cleanDir));
+
+    if (IsProtectedRootLogsDir(cleanDir) || StrEqual(cleanDir, g_sLogDir, false))
+    {
+        return;
+    }
+
+    for (int i = 0; i < g_iPrevLogDirCount; i++)
+    {
+        if (StrEqual(g_sPrevLogDirs[i], cleanDir, false))
+        {
+            return;
+        }
+    }
+
+    if (g_iPrevLogDirCount < MAX_PREV_LOG_DIRS)
+    {
+        strcopy(g_sPrevLogDirs[g_iPrevLogDirCount++], sizeof(g_sPrevLogDirs[]), cleanDir);
+        return;
+    }
+
+    /* Evict oldest tracked directory after running one final cleanup pass on it */
+    if (g_bConfigsExecuted)
+    {
+        CleanOldLogsInDir(g_sPrevLogDirs[0], GetTime());
+    }
+
+    for (int i = 1; i < MAX_PREV_LOG_DIRS; i++)
+    {
+        strcopy(g_sPrevLogDirs[i - 1], sizeof(g_sPrevLogDirs[]), g_sPrevLogDirs[i]);
+    }
+
+    strcopy(g_sPrevLogDirs[MAX_PREV_LOG_DIRS - 1], sizeof(g_sPrevLogDirs[]), cleanDir);
+}
+
+/**
+ * Runs retention cleanup across the active log directory and all tracked
+ * previous log directories.
+ *
+ * @param now       Current Unix timestamp.
+ * @return          Total number of expired log files deleted.
+ */
+int CleanAllTrackedLogDirs(int now)
+{
+    int deleted = CleanOldLogsInDir(g_sLogDir, now);
+
+    for (int i = 0; i < g_iPrevLogDirCount; i++)
+    {
+        if (!IsProtectedRootLogsDir(g_sPrevLogDirs[i]) && !StrEqual(g_sPrevLogDirs[i], g_sLogDir, false))
+        {
+            deleted += CleanOldLogsInDir(g_sPrevLogDirs[i], now);
+        }
+    }
+
+    return deleted;
+}
 
 /**
  * Checks a path segment for characters disallowed in Windows folder names.
@@ -768,9 +1020,49 @@ bool HasInvalidFolderChars(const char[] segment)
 }
 
 /**
- * Sanitizes sm_al_log_dir by stripping empty/dot segments, blocking '..' path
- * traversal and illegal folder characters, confining paths to 'logs/', and
- * ensuring the directory exists.
+ * Checks whether a path segment matches a Windows reserved DOS device name
+ * (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9), including forms with extensions
+ * such as "NUL.txt" or "CON.log".
+ *
+ * @param segment   Single directory segment name (already trimmed of trailing dots/spaces).
+ * @return          True if the segment is a reserved device name.
+ */
+bool IsWindowsReservedName(const char[] segment)
+{
+    char base[16];
+    int baseLen = 0;
+
+    for (int i = 0; segment[i] != '\0' && segment[i] != '.'; i++)
+    {
+        if (baseLen >= sizeof(base) - 1)
+        {
+            return false;
+        }
+        base[baseLen++] = CharToUpper(segment[i]);
+    }
+    base[baseLen] = '\0';
+
+    if (baseLen == 3)
+    {
+        return (StrEqual(base, "CON")
+            || StrEqual(base, "PRN")
+            || StrEqual(base, "AUX")
+            || StrEqual(base, "NUL"));
+    }
+
+    if (baseLen == 4 && base[3] >= '1' && base[3] <= '9')
+    {
+        return (strncmp(base, "COM", 3) == 0 || strncmp(base, "LPT", 3) == 0);
+    }
+
+    return false;
+}
+
+/**
+ * Sanitizes sm_al_log_dir by stripping empty/dot segments, stripping trailing
+ * dots and spaces, blocking '..' parent traversal, Windows reserved device names,
+ * and illegal folder characters, confining paths to 'logs/', and ensuring the
+ * directory exists.
  */
 void UpdateLogDirectory()
 {
@@ -780,43 +1072,83 @@ void UpdateLogDirectory()
 
     ReplaceString(rawDir, sizeof(rawDir), "\\", "/");
 
-    char segments[16][64];
-    int count = ExplodeString(rawDir, "/", segments, sizeof(segments), sizeof(segments[]));
-
     char cleanDir[PLATFORM_MAX_PATH];
+    char segment[PLATFORM_MAX_PATH];
     int outLen = 0;
+    int pos = 0;
+    int rawLen = strlen(rawDir);
+    bool invalidPath = false;
 
-    if (count < sizeof(segments))
+    while (pos <= rawLen)
     {
-        for (int i = 0; i < count; i++)
-        {
-            TrimString(segments[i]);
-            if (segments[i][0] == '\0' || StrEqual(segments[i], "."))
-            {
-                continue;
-            }
+        int nextSlash = FindCharInString(rawDir[pos], '/');
+        int segLen = (nextSlash == -1) ? (rawLen - pos) : nextSlash;
 
-            if (StrContains(segments[i], "..") != -1 || HasInvalidFolderChars(segments[i]))
+        if (segLen >= sizeof(segment))
+        {
+            invalidPath = true;
+            break;
+        }
+
+        strcopy(segment, segLen + 1, rawDir[pos]);
+        TrimString(segment);
+
+        if (segment[0] != '\0' && !StrEqual(segment, "."))
+        {
+            if (StrEqual(segment, "..") || HasInvalidFolderChars(segment))
             {
-                cleanDir[0] = '\0';
+                invalidPath = true;
                 break;
             }
 
-            if (outLen > 0 && outLen < sizeof(cleanDir) - 1)
+            /* Strip trailing dots and spaces that Win32 path normalization silently drops */
+            int trimmedLen = strlen(segment);
+            while (trimmedLen > 0 && (segment[trimmedLen - 1] == '.' || segment[trimmedLen - 1] == ' '))
+            {
+                segment[--trimmedLen] = '\0';
+            }
+
+            if (trimmedLen == 0 || StrEqual(segment, "..") || IsWindowsReservedName(segment))
+            {
+                invalidPath = true;
+                break;
+            }
+
+            int needed = ((outLen > 0) ? 1 : 0) + trimmedLen;
+
+            if (outLen + needed >= sizeof(cleanDir))
+            {
+                invalidPath = true;
+                break;
+            }
+
+            if (outLen > 0)
             {
                 cleanDir[outLen++] = '/';
             }
 
-            outLen += strcopy(cleanDir[outLen], sizeof(cleanDir) - outLen, segments[i]);
+            outLen += strcopy(cleanDir[outLen], sizeof(cleanDir) - outLen, segment);
         }
+
+        if (nextSlash == -1)
+        {
+            break;
+        }
+
+        pos += nextSlash + 1;
+    }
+
+    if (invalidPath)
+    {
+        cleanDir[0] = '\0';
     }
 
     /* Confine custom log directories strictly under addons/sourcemod/logs/ */
     if (cleanDir[0] == '\0' || (!StrEqual(cleanDir, "logs") && strncmp(cleanDir, "logs/", 5) != 0))
     {
-        if (cleanDir[0] != '\0')
+        if (rawDir[0] != '\0')
         {
-            LogError("Invalid sm_al_log_dir '%s' (must remain inside 'logs/'). Falling back to 'logs/admin_logging'.", cleanDir);
+            ReportLogErrorSafe("Invalid sm_al_log_dir '%s' (must be a valid path inside 'logs/'). Falling back to 'logs/admin_logging'.", rawDir);
         }
 
         strcopy(g_sLogDir, sizeof(g_sLogDir), "logs/admin_logging");
@@ -828,7 +1160,7 @@ void UpdateLogDirectory()
 
     if (!EnsureLogDirectory(g_sLogDir))
     {
-        LogError("Failed to create or verify log directory '%s' (check OS write permissions). Falling back to 'logs'.", g_sLogDir);
+        ReportLogErrorSafe("Failed to create or verify log directory '%s' (check OS write permissions). Falling back to 'logs'.", g_sLogDir);
         strcopy(g_sLogDir, sizeof(g_sLogDir), "logs");
         EnsureLogDirectory(g_sLogDir);
     }
@@ -836,6 +1168,7 @@ void UpdateLogDirectory()
 
 /**
  * Recursively creates a directory path relative to addons/sourcemod/.
+ * Uses restrictive 0750 (488) permissions to prevent group symlink injection.
  *
  * @param relDir    Normalized relative directory path.
  * @return          True if the directory exists or was created successfully.
@@ -865,7 +1198,7 @@ bool EnsureLogDirectory(const char[] relDir)
             char origSep = fullPath[i];
             fullPath[i] = '\0';
 
-            if (!DirExists(fullPath) && !CreateDirectory(fullPath, 509)) /* 0775 permissions */
+            if (!DirExists(fullPath) && !CreateDirectory(fullPath, 488)) /* 0750 permissions */
             {
                 return false;
             }
@@ -874,7 +1207,7 @@ bool EnsureLogDirectory(const char[] relDir)
         }
     }
 
-    if (!DirExists(fullPath) && !CreateDirectory(fullPath, 509))
+    if (!DirExists(fullPath) && !CreateDirectory(fullPath, 488))
     {
         return false;
     }
@@ -883,12 +1216,13 @@ bool EnsureLogDirectory(const char[] relDir)
 }
 
 /**
- * Closes any active log file handle and rebuilds the cached consolidated
- * daily log file path.
+ * Closes any active log file handle, resets any open-retry cooldown, and
+ * rebuilds the cached consolidated daily log file path.
  */
 void RebuildAdminLogPath()
 {
     CloseAdminLogFile();
+    g_iNextOpenRetry = 0;
 
     BuildPath(
         Path_SM,
@@ -925,7 +1259,7 @@ void UpdateDateAndPaths()
     {
         if (!EnsureLogDirectory(g_sLogDir))
         {
-            LogError("Failed to create or verify log directory '%s' (check OS write permissions). Falling back to 'logs'.", g_sLogDir);
+            ReportLogErrorSafe("Failed to create or verify log directory '%s' (check OS write permissions). Falling back to 'logs'.", g_sLogDir);
             strcopy(g_sLogDir, sizeof(g_sLogDir), "logs");
             EnsureLogDirectory(g_sLogDir);
         }
@@ -934,18 +1268,75 @@ void UpdateDateAndPaths()
 
         if (g_bConfigsExecuted)
         {
-            CleanOldLogsInDir(g_sLogDir, now);
-
-            if (g_sPrevLogDir[0] != '\0' && !StrEqual(g_sPrevLogDir, g_sLogDir))
-            {
-                CleanOldLogsInDir(g_sPrevLogDir, now);
-            }
+            CleanAllTrackedLogDirs(now);
         }
     }
 }
 
 /**
+ * Computes the integer calendar day number (days since 1970-01-01) for a
+ * Gregorian date using Howard Hinnant's civil-from-days inverse algorithm.
+ * Returns -1 if the calendar components are invalid (e.g. month 13 or day 32).
+ *
+ * @param year      4-digit Gregorian year (>= 1970).
+ * @param month     Month (1-12).
+ * @param day       Day of month (1-31).
+ * @return          Days since Unix epoch, or -1 if invalid.
+ */
+int CivilDateToEpochDays(int year, int month, int day)
+{
+    if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31)
+    {
+        return -1;
+    }
+
+    static const int daysInMonth[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int maxDay = daysInMonth[month - 1];
+    if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)))
+    {
+        maxDay = 29;
+    }
+
+    if (day > maxDay)
+    {
+        return -1;
+    }
+
+    int y = year - (month <= 2 ? 1 : 0);
+    int era = y / 400;
+    int yoe = y - era * 400;
+    int doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+    int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+/**
+ * Parses the YYYYMMDD date encoded in an 'LYYYYMMDD.log' filename into Unix
+ * epoch days.
+ *
+ * @param filename  Log filename (already verified to match LYYYYMMDD.log).
+ * @return          Days since Unix epoch, or -1 if the encoded date is invalid.
+ */
+int ParseLogFilenameEpochDays(const char[] filename)
+{
+    int year  = (filename[1] - '0') * 1000
+              + (filename[2] - '0') * 100
+              + (filename[3] - '0') * 10
+              + (filename[4] - '0');
+    int month = (filename[5] - '0') * 10 + (filename[6] - '0');
+    int day   = (filename[7] - '0') * 10 + (filename[8] - '0');
+
+    return CivilDateToEpochDays(year, month, day);
+}
+
+/**
  * Deletes 'LYYYYMMDD.log' files older than sm_al_max_days inside relDir.
+ * Evaluates age using both the YYYYMMDD date encoded in the filename and
+ * filesystem FileTime_LastChange so restored/touched files still expire on
+ * schedule while clock-skew anomalies are safely bounded.
+ * Unconditionally protects the root SourceMod 'logs' folder (and any non-logs
+ * path) from automated retention deletion after path normalization so core
+ * SourceMod logs can never be purged regardless of trailing slashes or dot prefixes.
  *
  * @param relDir    Directory relative to addons/sourcemod/.
  * @param now       Current Unix timestamp.
@@ -953,13 +1344,21 @@ void UpdateDateAndPaths()
  */
 int CleanOldLogsInDir(const char[] relDir, int now)
 {
-    if (g_iMaxLogDays <= 0 || relDir[0] == '\0')
+    if (g_iMaxLogDays <= 0 || IsProtectedRootLogsDir(relDir))
+    {
+        return 0;
+    }
+
+    char cleanRelDir[PLATFORM_MAX_PATH];
+    NormalizeRelativePath(relDir, cleanRelDir, sizeof(cleanRelDir));
+
+    if (IsProtectedRootLogsDir(cleanRelDir))
     {
         return 0;
     }
 
     char filepath[PLATFORM_MAX_PATH];
-    int dirLen = BuildPath(Path_SM, filepath, sizeof(filepath), "%s/", relDir);
+    int dirLen = BuildPath(Path_SM, filepath, sizeof(filepath), "%s/", cleanRelDir);
 
     DirectoryListing dir = OpenDirectory(filepath);
     if (dir == null)
@@ -969,6 +1368,11 @@ int CleanOldLogsInDir(const char[] relDir, int now)
 
     int deletedCount = 0;
     int cutoffTime = now - (g_iMaxLogDays * 86400);
+
+    char todayStamp[16];
+    FormatTime(todayStamp, sizeof(todayStamp), "L%Y%m%d.log", now);
+    int todayEpochDays = ParseLogFilenameEpochDays(todayStamp);
+
     char filename[PLATFORM_MAX_PATH];
     FileType type;
 
@@ -1000,14 +1404,28 @@ int CleanOldLogsInDir(const char[] relDir, int now)
 
             strcopy(filepath[dirLen], sizeof(filepath) - dirLen, filename);
 
-            if (StrEqual(filepath, g_sAdminLogPath))
+            if (StrEqual(filepath, g_sAdminLogPath, false))
             {
                 continue;
             }
 
-            int lastModified = GetFileTime(filepath, FileTime_LastChange);
+            bool isExpired = false;
+            int fileEpochDays = ParseLogFilenameEpochDays(filename);
 
-            if (lastModified != -1 && lastModified < cutoffTime && DeleteFile(filepath))
+            if (todayEpochDays > 0 && fileEpochDays > 0 && (todayEpochDays - fileEpochDays) > g_iMaxLogDays)
+            {
+                isExpired = true;
+            }
+            else
+            {
+                int lastModified = GetFileTime(filepath, FileTime_LastChange);
+                if (lastModified != -1 && lastModified < cutoffTime)
+                {
+                    isExpired = true;
+                }
+            }
+
+            if (isExpired && DeleteFile(filepath))
             {
                 deletedCount++;
             }
@@ -1024,7 +1442,10 @@ int CleanOldLogsInDir(const char[] relDir, int now)
 
 /**
  * Formats and writes a single admin log entry to the consolidated daily file,
- * appending executor and target SteamID64 details only if absent from the message.
+ * sanitizing untrusted delimiter and control characters in the plugin tag,
+ * player names, and message payload in a single pass, bounding message length
+ * so target metadata can never be truncated, and always appending canonical,
+ * sanitized [Name <SteamID64>] and (Target: Name <SteamID64>) attribution tags.
  *
  * @param logtag    Resolved source plugin filename tag.
  * @param client    Client index executing the action (0 for console/RCON).
@@ -1034,14 +1455,17 @@ int CleanOldLogsInDir(const char[] relDir, int now)
  */
 bool WriteAdminLog(const char[] logtag, int client, int target, const char[] message)
 {
-    char executorPrefix[MAX_NAME_LENGTH + 32];
+    char safeLogtag[PLATFORM_MAX_PATH];
+    SanitizeLogField(logtag, safeLogtag, sizeof(safeLogtag));
+
+    char safeMessage[MAX_SAFE_MESSAGE_LENGTH];
+    SanitizeLogField(message, safeMessage, sizeof(safeMessage));
+
+    char executorPrefix[MAX_NAME_LENGTH + 48];
 
     if (client == 0)
     {
-        if (StrContains(message, "Console<0>") == -1)
-        {
-            strcopy(executorPrefix, sizeof(executorPrefix), " [CONSOLE]");
-        }
+        strcopy(executorPrefix, sizeof(executorPrefix), " [CONSOLE]");
     }
     else
     {
@@ -1052,96 +1476,94 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
             CacheClientAuth(client);
         }
 
-        if (!MessageHasClientAuth(client, message))
+        char rawClientName[MAX_NAME_LENGTH];
+
+        if (clientConnected)
         {
-            char clientName[MAX_NAME_LENGTH];
-
-            if (g_sClientName[client][0] != '\0')
+            GetClientName(client, rawClientName, sizeof(rawClientName));
+            if (rawClientName[0] != '\0' && !StrEqual(rawClientName, "unconnected"))
             {
-                strcopy(clientName, sizeof(clientName), g_sClientName[client]);
+                strcopy(g_sClientName[client], sizeof(g_sClientName[]), rawClientName);
             }
-            else if (clientConnected)
+            else if (g_sClientName[client][0] != '\0')
             {
-                GetClientName(client, clientName, sizeof(clientName));
+                strcopy(rawClientName, sizeof(rawClientName), g_sClientName[client]);
             }
-            else
-            {
-                strcopy(clientName, sizeof(clientName), "Disconnected");
-            }
-
-            FormatEx(
-                executorPrefix,
-                sizeof(executorPrefix),
-                " [%s <%s>]",
-                clientName,
-                (g_sClientAuth64[client][0] != '\0') ? g_sClientAuth64[client] : "UNKNOWN"
-            );
         }
+        else if (g_sClientName[client][0] != '\0')
+        {
+            strcopy(rawClientName, sizeof(rawClientName), g_sClientName[client]);
+        }
+        else
+        {
+            strcopy(rawClientName, sizeof(rawClientName), "Disconnected");
+        }
+
+        char safeClientName[MAX_NAME_LENGTH];
+        SanitizeLogField(rawClientName, safeClientName, sizeof(safeClientName));
+
+        char clientAuth[MAX_STEAMID64_LENGTH + 16];
+        FormatClientAuthTag(client, clientAuth, sizeof(clientAuth));
+
+        FormatEx(
+            executorPrefix,
+            sizeof(executorPrefix),
+            " [%s <%s>]",
+            safeClientName,
+            clientAuth
+        );
     }
 
-    if (target > 0 && target <= MaxClients && target != client && (IsClientConnected(target) || g_sClientAuth64[target][0] != '\0'))
+    if (target > 0 && target <= MaxClients && target != client && IsClientConnected(target))
     {
-        bool connected = IsClientConnected(target);
-        bool isBot     = connected && IsFakeClient(target);
+        bool isBot = IsFakeClient(target);
 
-        if (connected && !isBot)
+        if (!isBot)
         {
             CacheClientAuth(target);
         }
 
-        bool hasTargetAuth = isBot
-        ? (StrContains(message, "<BOT>") != -1)
-        : MessageHasClientAuth(target, message);
+        char rawTargetName[MAX_NAME_LENGTH];
+        GetClientName(target, rawTargetName, sizeof(rawTargetName));
 
-        if (!hasTargetAuth)
+        if (rawTargetName[0] != '\0' && !StrEqual(rawTargetName, "unconnected"))
         {
-            char targetName[MAX_NAME_LENGTH];
-
-            if (g_sClientName[target][0] != '\0')
-            {
-                strcopy(targetName, sizeof(targetName), g_sClientName[target]);
-            }
-            else if (connected)
-            {
-                GetClientName(target, targetName, sizeof(targetName));
-            }
-            else
-            {
-                strcopy(targetName, sizeof(targetName), "Disconnected");
-            }
-
-            char targetAuth[MAX_STEAMID64_LENGTH];
-            if (isBot)
-            {
-                strcopy(targetAuth, sizeof(targetAuth), "BOT");
-            }
-            else if (g_sClientAuth64[target][0] != '\0')
-            {
-                strcopy(targetAuth, sizeof(targetAuth), g_sClientAuth64[target]);
-            }
-            else
-            {
-                strcopy(targetAuth, sizeof(targetAuth), "UNKNOWN");
-            }
-
-            return WriteLogLine(
-                "[%s]%s %s (Target: %s <%s>)",
-                logtag,
-                executorPrefix,
-                message,
-                targetName,
-                targetAuth
-            );
+            strcopy(g_sClientName[target], sizeof(g_sClientName[]), rawTargetName);
         }
+        else if (g_sClientName[target][0] != '\0')
+        {
+            strcopy(rawTargetName, sizeof(rawTargetName), g_sClientName[target]);
+        }
+
+        char safeTargetName[MAX_NAME_LENGTH];
+        SanitizeLogField(rawTargetName, safeTargetName, sizeof(safeTargetName));
+
+        char targetAuth[MAX_STEAMID64_LENGTH + 16];
+        if (isBot)
+        {
+            strcopy(targetAuth, sizeof(targetAuth), "BOT");
+        }
+        else
+        {
+            FormatClientAuthTag(target, targetAuth, sizeof(targetAuth));
+        }
+
+        return WriteLogLine(
+            "[%s]%s %s (Target: %s <%s>)",
+            safeLogtag,
+            executorPrefix,
+            safeMessage,
+            safeTargetName,
+            targetAuth
+        );
     }
 
-    return WriteLogLine("[%s]%s %s", logtag, executorPrefix, message);
+    return WriteLogLine("[%s]%s %s", safeLogtag, executorPrefix, safeMessage);
 }
 
-
 /**
- * Resolves the source plugin's filename tag using a fast-path last-handle cache
- * and g_smPluginNames StringMap, falling back to "SM" for non-plugin sources.
+ * Resolves the source plugin's filename tag directly via GetPluginFilename(),
+ * falling back to "SM" for non-plugin sources.
  *
  * @param source    Handle of the plugin or extension triggering the action.
  * @param ident     Source identity type.
@@ -1156,31 +1578,7 @@ void ResolvePluginTag(Handle source, Identity ident, char[] buffer, int maxlen)
         return;
     }
 
-    if (source == g_hLastPluginSource)
-    {
-        strcopy(buffer, maxlen, g_sLastPluginTag);
-        return;
-    }
-
-    char key[16];
-    FormatEx(key, sizeof(key), "%08x", view_as<int>(source));
-
-    if (g_smPluginNames != null && g_smPluginNames.GetString(key, buffer, maxlen))
-    {
-        g_hLastPluginSource = source;
-        strcopy(g_sLastPluginTag, sizeof(g_sLastPluginTag), buffer);
-        return;
-    }
-
     GetPluginFilename(source, buffer, maxlen);
-
-    g_hLastPluginSource = source;
-    strcopy(g_sLastPluginTag, sizeof(g_sLastPluginTag), buffer);
-
-    if (g_smPluginNames != null)
-    {
-        g_smPluginNames.SetString(key, buffer);
-    }
 }
 
 /**
@@ -1192,7 +1590,10 @@ void CloseAdminLogFile()
     {
         if (g_bLogDirty)
         {
-            g_hAdminLogFile.Flush();
+            if (g_hAdminLogFile.Flush())
+            {
+                g_bFlushDegraded = false;
+            }
             g_bLogDirty = false;
         }
 
@@ -1201,12 +1602,63 @@ void CloseAdminLogFile()
 }
 
 /**
- * Formats and appends a timestamped line to the active daily admin log file,
- * opening the persistent file handle on demand or falling back to LogToFileEx.
+ * Trims a trailing incomplete multi-byte UTF-8 sequence if truncation occurred
+ * at endIdx, while preserving complete 2-, 3-, and 4-byte characters that
+ * happen to end cleanly at the boundary.
+ *
+ * @param buffer    Null-terminated UTF-8 string buffer.
+ * @param startIdx  Minimum index to inspect.
+ * @param endIdx    Index of the null terminator.
+ */
+void TrimIncompleteUtf8(char[] buffer, int startIdx, int endIdx)
+{
+    if (endIdx <= startIdx)
+    {
+        return;
+    }
+
+    int i = endIdx - 1;
+    while (i > startIdx && (view_as<int>(buffer[i]) & 0xC0) == 0x80)
+    {
+        i--;
+    }
+
+    int lead = view_as<int>(buffer[i]) & 0xFF;
+    if ((lead & 0x80) == 0)
+    {
+        return;
+    }
+
+    int expectedLen = 1;
+    if ((lead & 0xE0) == 0xC0)
+    {
+        expectedLen = 2;
+    }
+    else if ((lead & 0xF0) == 0xE0)
+    {
+        expectedLen = 3;
+    }
+    else if ((lead & 0xF8) == 0xF0)
+    {
+        expectedLen = 4;
+    }
+
+    if ((endIdx - i) < expectedLen)
+    {
+        buffer[i] = '\0';
+    }
+}
+
+/**
+ * Formats and appends a timestamped line to the active daily admin log file.
+ * Strips all ASCII control characters and neutralizes mid-line log timestamps
+ * in a single pass, preserves UTF-8 character boundaries on truncation,
+ * verifies disk write success, throttles retries on I/O failure, and returns
+ * false on write failure so OnLogAction falls back to the main SourceMod log.
  *
  * @param format    Formatting rules string.
  * @param ...       Variable number of format parameters.
- * @return          True if the line was written to a custom log file, false otherwise.
+ * @return          True if the line was written to the custom log file, false otherwise.
  */
 bool WriteLogLine(const char[] format, any ...)
 {
@@ -1215,39 +1667,90 @@ bool WriteLogLine(const char[] format, any ...)
         return false;
     }
 
-    char line[2048];
+    char line[MAX_LOG_LINE_LENGTH];
     FormatTime(line, sizeof(line), "L %m/%d/%Y - %H:%M:%S: ");
-    VFormat(line[24], sizeof(line) - 24, format, 2);
+    int written = VFormat(line[24], sizeof(line) - 24, format, 2);
+    int totalLen = 24 + written;
 
-    /* Sanitize control characters to prevent log injection/forging via player names or reasons */
-    for (int i = 24; line[i] != '\0'; i++)
+    /* Prevent split multi-byte UTF-8 sequences if VFormat truncated at buffer end */
+    if (totalLen >= sizeof(line) - 1)
     {
-        if (line[i] == '\n' || line[i] == '\r' || line[i] == '\x1b')
+        TrimIncompleteUtf8(line, 24, sizeof(line) - 1);
+    }
+
+    /* Single-pass sanitization: strip ASCII control characters and neutralize
+     * mid-line timestamps ("L MM/DD/YYYY - HH:MM:SS:") in one traversal. */
+    int lineLen = strlen(line);
+    for (int i = 24; i < lineLen; i++)
+    {
+        int ch = view_as<int>(line[i]) & 0xFF;
+
+        if (ch < 0x20 || ch == 0x7F)
         {
             line[i] = ' ';
+        }
+        else if ((ch == 'L' || ch == 'l') && i + 23 < lineLen && line[i + 1] == ' ')
+        {
+            if (IsCharNumeric(line[i + 2]) && IsCharNumeric(line[i + 3])
+                && line[i + 4] == '/'
+                && IsCharNumeric(line[i + 5]) && IsCharNumeric(line[i + 6])
+                && line[i + 7] == '/'
+                && IsCharNumeric(line[i + 8]) && IsCharNumeric(line[i + 9])
+                && IsCharNumeric(line[i + 10]) && IsCharNumeric(line[i + 11])
+                && line[i + 12] == ' ' && line[i + 13] == '-' && line[i + 14] == ' '
+                && IsCharNumeric(line[i + 15]) && IsCharNumeric(line[i + 16])
+                && line[i + 17] == ':'
+                && IsCharNumeric(line[i + 18]) && IsCharNumeric(line[i + 19])
+                && line[i + 20] == ':'
+                && IsCharNumeric(line[i + 21]) && IsCharNumeric(line[i + 22])
+                && line[i + 23] == ':')
+            {
+                line[i + 23] = '_';
+                i += 23;
+            }
         }
     }
 
     if (g_hAdminLogFile == null)
     {
+        int now = GetTime();
+        if (now < g_iNextOpenRetry)
+        {
+            return false;
+        }
+
         g_hAdminLogFile = OpenFile(g_sAdminLogPath, "a");
+        if (g_hAdminLogFile == null)
+        {
+            g_iNextOpenRetry = now + 5;
+            ReportLogErrorSafe("Failed to open admin log file '%s' for writing; falling back to main SourceMod log.", g_sAdminLogPath);
+            return false;
+        }
+
+        g_iNextOpenRetry = 0;
     }
 
-    if (g_hAdminLogFile != null)
+    if (g_hAdminLogFile.WriteLine("%s", line))
     {
-        g_hAdminLogFile.WriteLine("%s", line);
         g_bLogDirty = true;
         return true;
     }
 
-    /* Fallback if persistent file handle could not be opened (LogToFileEx prepends its own timestamp) */
-    LogToFileEx(g_sAdminLogPath, "%s", line[24]);
-    return true;
+    /* Close broken file handle on I/O error (e.g., ENOSPC / read-only remount) and rate-limit retries */
+    delete g_hAdminLogFile;
+    g_bLogDirty = false;
+    g_bFlushDegraded = true;
+    g_iNextOpenRetry = GetTime() + 5;
+
+    ReportLogErrorSafe("Failed to write to admin log file '%s'; falling back to main SourceMod log.", g_sAdminLogPath);
+    return false;
 }
 
 /**
  * Global SourceMod forward invoked whenever a plugin or extension logs an
- * administrative action via LogAction().
+ * administrative action via LogAction(). Uses a bounded recursion depth
+ * counter so legitimate nested LogAction() calls are captured while infinite
+ * recursion is prevented.
  *
  * @param source    Handle of the plugin or extension triggering the action.
  * @param ident     Source identity type.
@@ -1257,6 +1760,28 @@ bool WriteLogLine(const char[] format, any ...)
  * @return          Plugin_Handled to suppress main log output, or Plugin_Continue.
  */
 public Action OnLogAction(Handle source, Identity ident, int client, int target, const char[] message)
+{
+    if (g_iLogActionDepth >= MAX_LOG_ACTION_DEPTH)
+    {
+        return Plugin_Continue;
+    }
+
+    g_iLogActionDepth++;
+    Action result = HandleLogAction(source, ident, client, target, message);
+    g_iLogActionDepth--;
+
+    if (g_iLogActionDepth == 0)
+    {
+        FlushDeferredErrors();
+    }
+
+    return result;
+}
+
+/**
+ * Internal handler for OnLogAction wrapped by a bounded recursion guard.
+ */
+Action HandleLogAction(Handle source, Identity ident, int client, int target, const char[] message)
 {
     if (client < 0 || client > MaxClients)
     {
@@ -1294,7 +1819,7 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
         return Plugin_Continue;
     }
 
-    return g_bKeepMainLog ? Plugin_Continue : Plugin_Handled;
+    return (g_bKeepMainLog || g_bFlushDegraded) ? Plugin_Continue : Plugin_Handled;
 }
 
 /**
@@ -1305,10 +1830,23 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
  */
 public Action Timer_FlushAdminLog(Handle timer)
 {
+    FlushDeferredErrors();
+
     if (g_hAdminLogFile != null && g_bLogDirty)
     {
-        g_hAdminLogFile.Flush();
-        g_bLogDirty = false;
+        if (g_hAdminLogFile.Flush())
+        {
+            g_bLogDirty = false;
+            g_bFlushDegraded = false;
+        }
+        else
+        {
+            LogError("Periodic flush failed for admin log file '%s'; closing handle and mirroring to main log.", g_sAdminLogPath);
+            delete g_hAdminLogFile;
+            g_bLogDirty = false;
+            g_bFlushDegraded = true;
+            g_iNextOpenRetry = GetTime() + 5;
+        }
     }
 
     return Plugin_Continue;
