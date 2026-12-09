@@ -155,6 +155,93 @@ enum struct Player
     }
 }
 
+enum struct PluginState
+{
+    bool configsExecuted;                     /**< True once initial cfg/sourcemod/ config execution completes. */
+
+    int minFlags;           /**< Parsed admin flag bitmask from sm_al_min_flags. */
+
+    StringMap ignoredPlugins; /**< Set of lowercased relative plugin paths excluded via sm_al_ignore_plugins. */
+
+    void Reset()
+    {
+        delete this.ignoredPlugins;
+
+        static bool isInitialized;
+        static PluginState def;
+
+        if (!isInitialized)
+        {
+            def.configsExecuted = false;
+            def.minFlags = 0;
+            def.ignoredPlugins = null;
+            isInitialized     = true;
+        }
+
+        this = def;
+    }
+}
+
+enum struct Logger
+{
+    bool flushDegraded;       /**< True when the most recent disk flush failed, forcing main-log fallback. */
+    bool logDirty;            /**< True when buffered writes are pending disk flush. */
+    bool keepMainLog;         /**< Cached boolean state of sm_al_keep_main_log. */
+    bool logConsole;          /**< Cached boolean state of sm_al_log_console. */
+    bool logMapChanges;       /**< Cached boolean state of sm_al_log_map_changes. */
+
+    char adminLogPath[PLATFORM_MAX_PATH]; /**< Full resolved path to the active daily log file. */
+    char currentDate[16];                 /**< Active calendar date formatted as YYYYMMDD. */
+    char logDir[PLATFORM_MAX_PATH];       /**< Sanitized log directory relative to addons/sourcemod/. */
+
+    ArrayList deferredErrors; /**< Deferred error queue emitted outside OnLogAction. */
+    ArrayList prevLogDirs;    /**< History of previous log directories for retention cleanup. */
+
+    File adminLogFile; /**< Persistent file handle for the active daily admin log. */
+    Handle flushTimer; /**< Repeating timer handle that flushes buffered log writes. */
+
+    int logActionDepth; /**< Current re-entrancy recursion depth inside OnLogAction. */
+    int nextMidnight;   /**< Unix timestamp of the next scheduled date rollover check. */
+    int nextOpenRetry;  /**< Unix timestamp before which failed OpenFile/WriteLine retries are suppressed. */
+    int smRootLen;      /**< Character length of the resolved addons/sourcemod/ root path. */
+    int maxLogDays;     /**< Cached integer value of sm_al_max_days. */
+
+    void Reset()
+    {
+        delete this.adminLogFile;
+        delete this.flushTimer;
+        delete this.deferredErrors;
+        delete this.prevLogDirs;
+
+        static bool isInitialized;
+        static Logger def;
+
+        if (!isInitialized)
+        {
+            def.flushDegraded   = false;
+            def.logDirty        = false;
+            def.adminLogPath[0] = '\0';
+            def.currentDate[0]  = '\0';
+            def.logDir[0]       = '\0';
+            def.deferredErrors  = null;
+            def.prevLogDirs     = null;
+            def.adminLogFile    = null;
+            def.flushTimer      = INVALID_HANDLE;
+            def.logActionDepth  = 0;
+            def.nextMidnight    = 0;
+            def.nextOpenRetry   = 0;
+            def.smRootLen       = 0;
+            def.maxLogDays      = 0;
+            def.keepMainLog     = false;
+            def.logConsole      = false;
+            def.logMapChanges   = false;
+            isInitialized       = true;
+        }
+
+        this = def;
+    }
+}
+
 /* ============================================================================
  * ConVars
  * ============================================================================ */
@@ -171,35 +258,9 @@ ConVar g_cvMinFlags;      /**< Minimum admin flag letters required to log a play
  * Globals
  * ============================================================================ */
 
-bool g_bConfigsExecuted;                     /**< True once initial cfg/sourcemod/ config execution completes. */
-bool g_bFlushDegraded;                       /**< True when the most recent disk flush failed, forcing main-log fallback. */
-bool g_bKeepMainLog;                         /**< Cached boolean state of sm_al_keep_main_log. */
-bool g_bLogConsole;                          /**< Cached boolean state of sm_al_log_console. */
-bool g_bLogDirty;                            /**< True when buffered writes are pending disk flush. */
-bool g_bLogMapChanges;                       /**< Cached boolean state of sm_al_log_map_changes. */
-
-char g_sAdminLogPath[PLATFORM_MAX_PATH];                             /**< Full resolved path to the active daily log file. */
-char g_sCurrentDate[16];                                             /**< Active calendar date formatted as YYYYMMDD. */
-char g_sDeferredErrors[MAX_DEFERRED_ERRORS][MAX_DEFERRED_ERROR_LEN]; /**< Deferred error queue emitted outside OnLogAction. */
-char g_sLogDir[PLATFORM_MAX_PATH];                                   /**< Sanitized log directory relative to addons/sourcemod/. */
-char g_sPrevLogDirs[MAX_PREV_LOG_DIRS][PLATFORM_MAX_PATH];           /**< Bounded history of previous log directories for retention cleanup. */
-
-File g_hAdminLogFile; /**< Persistent file handle for the active daily admin log. */
-
-Handle g_hFlushTimer; /**< Repeating timer handle that flushes buffered log writes. */
-
-int g_iDeferredErrorCount; /**< Number of pending error strings in g_sDeferredErrors. */
-int g_iLogActionDepth;     /**< Current re-entrancy recursion depth inside OnLogAction. */
-int g_iMaxLogDays;         /**< Cached integer value of sm_al_max_days. */
-int g_iMinFlags;           /**< Parsed admin flag bitmask from sm_al_min_flags. */
-int g_iNextMidnight;       /**< Unix timestamp of the next scheduled date rollover check. */
-int g_iNextOpenRetry;      /**< Unix timestamp before which failed OpenFile/WriteLine retries are suppressed. */
-int g_iPrevLogDirCount;    /**< Number of valid entries in g_sPrevLogDirs. */
-int g_iSmRootLen;          /**< Character length of the resolved addons/sourcemod/ root path. */
-
+Logger g_Logger;
 Player g_Player[MAXPLAYERS + 1]; /**< Cached SteamID and display name state per client slot. */
-
-StringMap g_smIgnoredPlugins; /**< Set of lowercased relative plugin paths excluded via sm_al_ignore_plugins. */
+PluginState g_PluginState;
 
 /* ============================================================================
  * Plugin Metadata
@@ -299,12 +360,14 @@ public void OnPluginStart()
 
     /* Initialize cached ConVar values and directory paths */
     char smRoot[PLATFORM_MAX_PATH];
-    g_iSmRootLen       = BuildPath(Path_SM, smRoot, sizeof(smRoot), "");
-    g_bKeepMainLog     = g_cvKeepMainLog.BoolValue;
-    g_bLogConsole      = g_cvLogConsole.BoolValue;
-    g_bLogMapChanges   = g_cvLogMapChanges.BoolValue;
-    g_iMaxLogDays      = g_cvMaxLogDays.IntValue;
-    g_smIgnoredPlugins = new StringMap();
+    g_Logger.smRootLen           = BuildPath(Path_SM, smRoot, sizeof(smRoot), "");
+    g_Logger.keepMainLog         = g_cvKeepMainLog.BoolValue;
+    g_Logger.logConsole          = g_cvLogConsole.BoolValue;
+    g_Logger.logMapChanges       = g_cvLogMapChanges.BoolValue;
+    g_Logger.maxLogDays          = g_cvMaxLogDays.IntValue;
+    g_Logger.deferredErrors      = new ArrayList(ByteCountToCells(MAX_DEFERRED_ERROR_LEN));
+    g_Logger.prevLogDirs         = new ArrayList(ByteCountToCells(PLATFORM_MAX_PATH));
+    g_PluginState.ignoredPlugins = new StringMap();
 
     UpdateIgnoredPlugins();
     UpdateMinFlags();
@@ -359,15 +422,15 @@ public void OnConfigsExecuted()
 {
     /* Defer initial log cleanup until cfg/sourcemod/sm-admin-logging.cfg has loaded
      * so custom sm_al_max_days and sm_al_log_dir settings are respected on boot. */
-    if (!g_bConfigsExecuted)
+    if (!g_PluginState.configsExecuted)
     {
-        g_bConfigsExecuted = true;
+        g_PluginState.configsExecuted = true;
         CleanAllTrackedLogDirs(GetTime());
     }
 
-    if (g_hFlushTimer == null)
+    if (g_Logger.flushTimer == null)
     {
-        g_hFlushTimer = CreateTimer(5.0, Timer_FlushAdminLog, _, TIMER_REPEAT);
+        g_Logger.flushTimer = CreateTimer(5.0, Timer_FlushAdminLog, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
     }
 }
 
@@ -378,12 +441,12 @@ public void OnConfigsExecuted()
  */
 public void OnMapStart()
 {
-    if (GetTime() >= g_iNextMidnight)
+    if (GetTime() >= g_Logger.nextMidnight)
     {
         UpdateDateAndPaths();
     }
 
-    if (g_bLogMapChanges)
+    if (g_Logger.logMapChanges)
     {
         char mapName[PLATFORM_MAX_PATH];
         GetCurrentMap(mapName, sizeof(mapName));
@@ -406,6 +469,7 @@ public void OnMapStart()
  */
 public void OnClientConnected(int client)
 {
+    g_Player[client].index = client;
     g_Player[client].Reset();
 }
 
@@ -457,10 +521,12 @@ public void OnClientPutInServer(int client)
  */
 public void OnPluginEnd()
 {
-    delete g_hFlushTimer;
+    delete g_Logger.flushTimer;
     FlushDeferredErrors();
     CloseAdminLogFile();
-    delete g_smIgnoredPlugins;
+    delete g_Logger.deferredErrors;
+    delete g_Logger.prevLogDirs;
+    delete g_PluginState.ignoredPlugins;
 }
 
 /* ============================================================================
@@ -480,15 +546,15 @@ void ReportLogErrorSafe(const char[] format, any ...)
     char formatted[MAX_DEFERRED_ERROR_LEN];
     VFormat(formatted, sizeof(formatted), format, 2);
 
-    if (g_iLogActionDepth <= 0)
+    if (g_Logger.logActionDepth <= 0 || g_Logger.deferredErrors == null)
     {
         LogError("%s", formatted);
         return;
     }
 
-    if (g_iDeferredErrorCount < MAX_DEFERRED_ERRORS)
+    if (g_Logger.deferredErrors.Length < MAX_DEFERRED_ERRORS)
     {
-        strcopy(g_sDeferredErrors[g_iDeferredErrorCount++], MAX_DEFERRED_ERROR_LEN, formatted);
+        g_Logger.deferredErrors.PushString(formatted);
     }
 }
 
@@ -497,19 +563,21 @@ void ReportLogErrorSafe(const char[] format, any ...)
  */
 void FlushDeferredErrors()
 {
-    if (g_iLogActionDepth > 0 || g_iDeferredErrorCount <= 0)
+    if (g_Logger.logActionDepth > 0 || g_Logger.deferredErrors == null || g_Logger.deferredErrors.Length == 0)
     {
         return;
     }
 
-    int count = g_iDeferredErrorCount;
-    g_iDeferredErrorCount = 0;
+    char errorMsg[MAX_DEFERRED_ERROR_LEN];
+    int count = g_Logger.deferredErrors.Length;
 
     for (int i = 0; i < count; i++)
     {
-        LogError("%s", g_sDeferredErrors[i]);
-        g_sDeferredErrors[i][0] = '\0';
+        g_Logger.deferredErrors.GetString(i, errorMsg, sizeof(errorMsg));
+        LogError("%s", errorMsg);
     }
+
+    g_Logger.deferredErrors.Clear();
 }
 
 /* ============================================================================
@@ -527,21 +595,21 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
 {
     if (convar == g_cvKeepMainLog)
     {
-        g_bKeepMainLog = convar.BoolValue;
+        g_Logger.keepMainLog = convar.BoolValue;
     }
     else if (convar == g_cvMaxLogDays)
     {
-        int prevDays  = g_iMaxLogDays;
-        g_iMaxLogDays = convar.IntValue;
+        int prevDays  = g_Logger.maxLogDays;
+        g_Logger.maxLogDays = convar.IntValue;
 
-        if (g_bConfigsExecuted && g_iMaxLogDays > 0 && (prevDays <= 0 || g_iMaxLogDays < prevDays))
+        if (g_PluginState.configsExecuted && g_Logger.maxLogDays > 0 && (prevDays <= 0 || g_Logger.maxLogDays < prevDays))
         {
             CleanAllTrackedLogDirs(GetTime());
         }
     }
     else if (convar == g_cvLogConsole)
     {
-        g_bLogConsole = convar.BoolValue;
+        g_Logger.logConsole = convar.BoolValue;
     }
     else if (convar == g_cvMinFlags)
     {
@@ -550,16 +618,16 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     else if (convar == g_cvLogDir)
     {
         char prevDir[PLATFORM_MAX_PATH];
-        strcopy(prevDir, sizeof(prevDir), g_sLogDir);
+        strcopy(prevDir, sizeof(prevDir), g_Logger.logDir);
 
         UpdateLogDirectory();
         RebuildAdminLogPath();
 
-        if (!IsProtectedRootLogsDir(prevDir) && !StrEqual(prevDir, g_sLogDir, false))
+        if (!IsProtectedRootLogsDir(prevDir) && !StrEqual(prevDir, g_Logger.logDir, false))
         {
             TrackPreviousLogDir(prevDir);
 
-            if (g_bConfigsExecuted)
+            if (g_PluginState.configsExecuted)
             {
                 CleanOldLogsInDir(prevDir, GetTime());
             }
@@ -567,7 +635,7 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     }
     else if (convar == g_cvLogMapChanges)
     {
-        g_bLogMapChanges = convar.BoolValue;
+        g_Logger.logMapChanges = convar.BoolValue;
     }
     else if (convar == g_cvIgnorePlugins)
     {
@@ -588,7 +656,7 @@ void UpdateMinFlags()
 
     if (flagStr[0] == '\0')
     {
-        g_iMinFlags = 0;
+        g_PluginState.minFlags = 0;
         return;
     }
 
@@ -599,13 +667,13 @@ void UpdateMinFlags()
         if (!FindFlagByChar(flagStr[i], flag))
         {
             ReportLogErrorSafe("Invalid admin flag character '%c' in sm_al_min_flags ('%s'). Failing closed to requiring root ('z') flag.", flagStr[i], flagStr);
-            g_iMinFlags = ADMFLAG_ROOT;
+            g_PluginState.minFlags = ADMFLAG_ROOT;
             return;
         }
         parsedFlags |= FlagToBit(flag);
     }
 
-    g_iMinFlags = parsedFlags;
+    g_PluginState.minFlags = parsedFlags;
 }
 
 /**
@@ -624,37 +692,37 @@ void NormalizeRelativePath(const char[] rawPath, char[] outPath, int maxlen)
     ReplaceString(outPath, maxlen, "\\", "/");
 
     while (ReplaceString(outPath, maxlen, "//", "/") > 0) {}
-    while (ReplaceString(outPath, maxlen, "/./", "/") > 0) {}
+        while (ReplaceString(outPath, maxlen, "/./", "/") > 0) {}
 
-    while (outPath[0] == '/' || (outPath[0] == '.' && outPath[1] == '/'))
-    {
-        if (outPath[0] == '/')
+        while (outPath[0] == '/' || (outPath[0] == '.' && outPath[1] == '/'))
         {
-            strcopy(outPath, maxlen, outPath[1]);
+            if (outPath[0] == '/')
+            {
+                strcopy(outPath, maxlen, outPath[1]);
+            }
+            else
+            {
+                strcopy(outPath, maxlen, outPath[2]);
+            }
         }
-        else
-        {
-            strcopy(outPath, maxlen, outPath[2]);
-        }
-    }
 
-    int len = strlen(outPath);
-    while (len > 0)
-    {
-        if (outPath[len - 1] == '/')
+        int len = strlen(outPath);
+        while (len > 0)
         {
-            outPath[--len] = '\0';
+            if (outPath[len - 1] == '/')
+            {
+                outPath[--len] = '\0';
+            }
+            else if (len >= 2 && outPath[len - 2] == '/' && outPath[len - 1] == '.')
+            {
+                len -= 2;
+                outPath[len] = '\0';
+            }
+            else
+            {
+                break;
+            }
         }
-        else if (len >= 2 && outPath[len - 2] == '/' && outPath[len - 1] == '.')
-        {
-            len -= 2;
-            outPath[len] = '\0';
-        }
-        else
-        {
-            break;
-        }
-    }
 }
 
 /**
@@ -702,7 +770,7 @@ void NormalizePluginPath(const char[] rawPath, char[] outPath, int maxlen)
 }
 
 /**
- * Parses sm_al_ignore_plugins into g_smIgnoredPlugins as lowercased keys for
+ * Parses sm_al_ignore_plugins into g_PluginState.ignoredPlugins as lowercased keys for
  * fast O(1) exact relative path plugin exclusion lookups.
  * Discards any trailing partial segment if the ConVar string hits the buffer
  * limit so a mid-filename cutoff cannot accidentally ignore an unintended prefix.
@@ -710,12 +778,12 @@ void NormalizePluginPath(const char[] rawPath, char[] outPath, int maxlen)
  */
 void UpdateIgnoredPlugins()
 {
-    if (g_smIgnoredPlugins == null)
+    if (g_PluginState.ignoredPlugins == null)
     {
         return;
     }
 
-    g_smIgnoredPlugins.Clear();
+    g_PluginState.ignoredPlugins.Clear();
 
     char rawList[2048];
     g_cvIgnorePlugins.GetString(rawList, sizeof(rawList));
@@ -786,7 +854,7 @@ void UpdateIgnoredPlugins()
 
                 if (entry[0] != '\0')
                 {
-                    g_smIgnoredPlugins.SetValue(entry, 1);
+                    g_PluginState.ignoredPlugins.SetValue(entry, 1);
                 }
             }
         }
@@ -809,7 +877,7 @@ void UpdateIgnoredPlugins()
  */
 bool IsPluginIgnored(const char[] logtag)
 {
-    if (g_smIgnoredPlugins == null || g_smIgnoredPlugins.Size == 0)
+    if (g_PluginState.ignoredPlugins == null || g_PluginState.ignoredPlugins.Size == 0)
     {
         return false;
     }
@@ -818,7 +886,7 @@ bool IsPluginIgnored(const char[] logtag)
     NormalizePluginPath(logtag, normalized, sizeof(normalized));
 
     int dummy;
-    return g_smIgnoredPlugins.GetValue(normalized, dummy);
+    return g_PluginState.ignoredPlugins.GetValue(normalized, dummy);
 }
 
 /**
@@ -845,7 +913,7 @@ public void Event_PlayerChangeName(Event event, const char[] name, bool dontBroa
 
 /**
  * Admin command callback for sm_al_flush. Immediately flushes buffered writes
- * in g_hAdminLogFile to disk.
+ * in g_Logger.adminLogFile to disk.
  *
  * @param client    Client index executing the command (0 for server console).
  * @param args      Number of command arguments.
@@ -853,29 +921,29 @@ public void Event_PlayerChangeName(Event event, const char[] name, bool dontBroa
  */
 public Action Command_FlushAdminLog(int client, int args)
 {
-    if (g_hAdminLogFile == null)
+    if (g_Logger.adminLogFile == null)
     {
-        ReplyToCommand(client, "[Admin Logging] No active log file handle is currently open (path: %s).", g_sAdminLogPath);
+        ReplyToCommand(client, "[Admin Logging] No active log file handle is currently open (path: %s).", g_Logger.adminLogPath);
         return Plugin_Handled;
     }
 
-    if (g_bLogDirty)
+    if (g_Logger.logDirty)
     {
-        if (g_hAdminLogFile.Flush())
+        if (g_Logger.adminLogFile.Flush())
         {
-            g_bLogDirty = false;
-            g_bFlushDegraded = false;
-            ReplyToCommand(client, "[Admin Logging] Flushed buffered admin log entries to '%s'.", g_sAdminLogPath);
+            g_Logger.logDirty = false;
+            g_Logger.flushDegraded = false;
+            ReplyToCommand(client, "[Admin Logging] Flushed buffered admin log entries to '%s'.", g_Logger.adminLogPath);
         }
         else
         {
-            LogError("Failed to flush admin log file '%s' to disk.", g_sAdminLogPath);
-            ReplyToCommand(client, "[Admin Logging] Error flushing admin log '%s' to disk.", g_sAdminLogPath);
+            LogError("Failed to flush admin log file '%s' to disk.", g_Logger.adminLogPath);
+            ReplyToCommand(client, "[Admin Logging] Error flushing admin log '%s' to disk.", g_Logger.adminLogPath);
         }
     }
     else
     {
-        ReplyToCommand(client, "[Admin Logging] Admin log '%s' is already up to date.", g_sAdminLogPath);
+        ReplyToCommand(client, "[Admin Logging] Admin log '%s' is already up to date.", g_Logger.adminLogPath);
     }
 
     return Plugin_Handled;
@@ -891,14 +959,14 @@ public Action Command_FlushAdminLog(int client, int args)
  */
 public Action Command_CleanAdminLogs(int client, int args)
 {
-    if (g_iMaxLogDays <= 0)
+    if (g_Logger.maxLogDays <= 0)
     {
         ReplyToCommand(client, "[Admin Logging] Log retention cleanup is disabled (sm_al_max_days = 0).");
         return Plugin_Handled;
     }
 
     int deleted = CleanAllTrackedLogDirs(GetTime());
-    ReplyToCommand(client, "[Admin Logging] Cleanup complete: deleted %d expired log file(s) older than %d day(s).", deleted, g_iMaxLogDays);
+    ReplyToCommand(client, "[Admin Logging] Cleanup complete: deleted %d expired log file(s) older than %d day(s).", deleted, g_Logger.maxLogDays);
     return Plugin_Handled;
 }
 
@@ -957,7 +1025,7 @@ void SanitizeLogField(const char[] src, char[] dest, int maxlen)
  */
 void TrackPreviousLogDir(const char[] dir)
 {
-    if (IsProtectedRootLogsDir(dir))
+    if (g_Logger.prevLogDirs == null || IsProtectedRootLogsDir(dir))
     {
         return;
     }
@@ -965,37 +1033,37 @@ void TrackPreviousLogDir(const char[] dir)
     char cleanDir[PLATFORM_MAX_PATH];
     NormalizeRelativePath(dir, cleanDir, sizeof(cleanDir));
 
-    if (IsProtectedRootLogsDir(cleanDir) || StrEqual(cleanDir, g_sLogDir, false))
+    if (IsProtectedRootLogsDir(cleanDir) || StrEqual(cleanDir, g_Logger.logDir, false))
     {
         return;
     }
 
-    for (int i = 0; i < g_iPrevLogDirCount; i++)
+    // Case-insensitive duplicate check (essential for Windows paths)
+    char existingDir[PLATFORM_MAX_PATH];
+    int count = g_Logger.prevLogDirs.Length;
+    for (int i = 0; i < count; i++)
     {
-        if (StrEqual(g_sPrevLogDirs[i], cleanDir, false))
+        g_Logger.prevLogDirs.GetString(i, existingDir, sizeof(existingDir));
+        if (StrEqual(existingDir, cleanDir, false))
         {
             return;
         }
     }
 
-    if (g_iPrevLogDirCount < MAX_PREV_LOG_DIRS)
+    if (g_Logger.prevLogDirs.Length >= MAX_PREV_LOG_DIRS)
     {
-        strcopy(g_sPrevLogDirs[g_iPrevLogDirCount++], sizeof(g_sPrevLogDirs[]), cleanDir);
-        return;
+        char oldestDir[PLATFORM_MAX_PATH];
+        g_Logger.prevLogDirs.GetString(0, oldestDir, sizeof(oldestDir));
+
+        if (g_PluginState.configsExecuted)
+        {
+            CleanOldLogsInDir(oldestDir, GetTime());
+        }
+
+        g_Logger.prevLogDirs.Erase(0);
     }
 
-    /* Evict oldest tracked directory after running one final cleanup pass on it */
-    if (g_bConfigsExecuted)
-    {
-        CleanOldLogsInDir(g_sPrevLogDirs[0], GetTime());
-    }
-
-    for (int i = 1; i < MAX_PREV_LOG_DIRS; i++)
-    {
-        strcopy(g_sPrevLogDirs[i - 1], sizeof(g_sPrevLogDirs[]), g_sPrevLogDirs[i]);
-    }
-
-    strcopy(g_sPrevLogDirs[MAX_PREV_LOG_DIRS - 1], sizeof(g_sPrevLogDirs[]), cleanDir);
+    g_Logger.prevLogDirs.PushString(cleanDir);
 }
 
 /**
@@ -1007,13 +1075,23 @@ void TrackPreviousLogDir(const char[] dir)
  */
 int CleanAllTrackedLogDirs(int now)
 {
-    int deleted = CleanOldLogsInDir(g_sLogDir, now);
+    int deleted = CleanOldLogsInDir(g_Logger.logDir, now);
 
-    for (int i = 0; i < g_iPrevLogDirCount; i++)
+    if (g_Logger.prevLogDirs == null)
     {
-        if (!IsProtectedRootLogsDir(g_sPrevLogDirs[i]) && !StrEqual(g_sPrevLogDirs[i], g_sLogDir, false))
+        return deleted;
+    }
+
+    char prevDir[PLATFORM_MAX_PATH];
+    int count = g_Logger.prevLogDirs.Length;
+
+    for (int i = 0; i < count; i++)
+    {
+        g_Logger.prevLogDirs.GetString(i, prevDir, sizeof(prevDir));
+
+        if (!IsProtectedRootLogsDir(prevDir) && !StrEqual(prevDir, g_Logger.logDir, false))
         {
-            deleted += CleanOldLogsInDir(g_sPrevLogDirs[i], now);
+            deleted += CleanOldLogsInDir(prevDir, now);
         }
     }
 
@@ -1068,9 +1146,9 @@ bool IsWindowsReservedName(const char[] segment)
     if (baseLen == 3)
     {
         return (StrEqual(base, "CON")
-            || StrEqual(base, "PRN")
-            || StrEqual(base, "AUX")
-            || StrEqual(base, "NUL"));
+        || StrEqual(base, "PRN")
+        || StrEqual(base, "AUX")
+        || StrEqual(base, "NUL"));
     }
 
     if (baseLen == 4 && base[3] >= '1' && base[3] <= '9')
@@ -1174,19 +1252,19 @@ void UpdateLogDirectory()
             ReportLogErrorSafe("Invalid sm_al_log_dir '%s' (must be a valid path inside 'logs/'). Falling back to 'logs/admin_logging'.", rawDir);
         }
 
-        strcopy(g_sLogDir, sizeof(g_sLogDir), "logs/admin_logging");
+        strcopy(g_Logger.logDir, sizeof(g_Logger.logDir), "logs/admin_logging");
     }
     else
     {
-        strcopy(g_sLogDir, sizeof(g_sLogDir), cleanDir);
+        strcopy(g_Logger.logDir, sizeof(g_Logger.logDir), cleanDir);
     }
 
-    if (!EnsureLogDirectory(g_sLogDir))
+    if (!EnsureLogDirectory(g_Logger.logDir))
     {
-        ReportLogErrorSafe("Failed to create or verify isolated log directory '%s' (check OS write permissions).", g_sLogDir);
-        g_sLogDir[0] = '\0';
-        g_sAdminLogPath[0] = '\0';
-        g_bFlushDegraded = true;
+        ReportLogErrorSafe("Failed to create or verify isolated log directory '%s' (check OS write permissions).", g_Logger.logDir);
+        g_Logger.logDir[0] = '\0';
+        g_Logger.adminLogPath[0] = '\0';
+        g_Logger.flushDegraded = true;
     }
 }
 
@@ -1207,7 +1285,7 @@ bool EnsureLogDirectory(const char[] relDir)
         return true;
     }
 
-    int startIdx = g_iSmRootLen;
+    int startIdx = g_Logger.smRootLen;
 
     /* Skip any separator immediately following the SourceMod root path */
     if (fullPath[startIdx] == '/' || fullPath[startIdx] == '\\')
@@ -1246,27 +1324,27 @@ bool EnsureLogDirectory(const char[] relDir)
 void RebuildAdminLogPath()
 {
     CloseAdminLogFile();
-    g_iNextOpenRetry = 0;
+    g_Logger.nextOpenRetry = 0;
 
-    if (g_sLogDir[0] == '\0' || IsProtectedRootLogsDir(g_sLogDir))
+    if (g_Logger.logDir[0] == '\0' || IsProtectedRootLogsDir(g_Logger.logDir))
     {
-        g_sAdminLogPath[0] = '\0';
-        g_bFlushDegraded = true;
+        g_Logger.adminLogPath[0] = '\0';
+        g_Logger.flushDegraded = true;
         return;
     }
 
     BuildPath(
         Path_SM,
-        g_sAdminLogPath,
-        sizeof(g_sAdminLogPath),
-        "%s/L%s.log",
-        g_sLogDir,
-        g_sCurrentDate
+        g_Logger.adminLogPath,
+        sizeof(g_Logger.adminLogPath),
+              "%s/L%s.log",
+              g_Logger.logDir,
+              g_Logger.currentDate
     );
 }
 
 /**
- * Updates g_sCurrentDate and schedules the next date check (capped at 1 hour to
+ * Updates g_Logger.currentDate and schedules the next date check (capped at 1 hour to
  * stay resilient against Daylight Saving Time transitions). When the calendar
  * date rolls over, rebuilds the log path and purges expired log files.
  */
@@ -1277,29 +1355,29 @@ void UpdateDateAndPaths()
     FormatTime(stamp, sizeof(stamp), "%Y%m%d %H:%M:%S", now);
 
     stamp[8] = '\0';
-    bool dateChanged = !StrEqual(g_sCurrentDate, stamp);
-    strcopy(g_sCurrentDate, sizeof(g_sCurrentDate), stamp);
+    bool dateChanged = !StrEqual(g_Logger.currentDate, stamp);
+    strcopy(g_Logger.currentDate, sizeof(g_Logger.currentDate), stamp);
 
     int hours = StringToInt(stamp[9]);
     int mins  = StringToInt(stamp[12]);
     int secs  = StringToInt(stamp[15]);
     int secsUntilMidnight = 86400 - (hours * 3600 + mins * 60 + secs);
-    g_iNextMidnight = now + (secsUntilMidnight > 3600 ? 3600 : secsUntilMidnight);
+    g_Logger.nextMidnight = now + (secsUntilMidnight > 3600 ? 3600 : secsUntilMidnight);
 
-    if (dateChanged && g_sLogDir[0] != '\0')
+    if (dateChanged && g_Logger.logDir[0] != '\0')
     {
-        if (!EnsureLogDirectory(g_sLogDir))
+        if (!EnsureLogDirectory(g_Logger.logDir))
         {
-            ReportLogErrorSafe("Failed to create or verify isolated log directory '%s' (check OS write permissions).", g_sLogDir);
-            g_sLogDir[0] = '\0';
-            g_sAdminLogPath[0] = '\0';
-            g_bFlushDegraded = true;
+            ReportLogErrorSafe("Failed to create or verify isolated log directory '%s' (check OS write permissions).", g_Logger.logDir);
+            g_Logger.logDir[0] = '\0';
+            g_Logger.adminLogPath[0] = '\0';
+            g_Logger.flushDegraded = true;
         }
         else
         {
             RebuildAdminLogPath();
 
-            if (g_bConfigsExecuted)
+            if (g_PluginState.configsExecuted)
             {
                 CleanAllTrackedLogDirs(now);
             }
@@ -1354,9 +1432,9 @@ int CivilDateToEpochDays(int year, int month, int day)
 int ParseLogFilenameEpochDays(const char[] filename)
 {
     int year  = (filename[1] - '0') * 1000
-              + (filename[2] - '0') * 100
-              + (filename[3] - '0') * 10
-              + (filename[4] - '0');
+    + (filename[2] - '0') * 100
+    + (filename[3] - '0') * 10
+    + (filename[4] - '0');
     int month = (filename[5] - '0') * 10 + (filename[6] - '0');
     int day   = (filename[7] - '0') * 10 + (filename[8] - '0');
 
@@ -1378,7 +1456,7 @@ int ParseLogFilenameEpochDays(const char[] filename)
  */
 int CleanOldLogsInDir(const char[] relDir, int now)
 {
-    if (g_iMaxLogDays <= 0 || IsProtectedRootLogsDir(relDir))
+    if (g_Logger.maxLogDays <= 0 || IsProtectedRootLogsDir(relDir))
     {
         return 0;
     }
@@ -1401,7 +1479,7 @@ int CleanOldLogsInDir(const char[] relDir, int now)
     }
 
     int deletedCount = 0;
-    int cutoffTime = now - (g_iMaxLogDays * 86400);
+    int cutoffTime = now - (g_Logger.maxLogDays * 86400);
 
     char todayStamp[16];
     FormatTime(todayStamp, sizeof(todayStamp), "L%Y%m%d.log", now);
@@ -1438,7 +1516,7 @@ int CleanOldLogsInDir(const char[] relDir, int now)
 
             strcopy(filepath[dirLen], sizeof(filepath) - dirLen, filename);
 
-            if (StrEqual(filepath, g_sAdminLogPath, false))
+            if (StrEqual(filepath, g_Logger.adminLogPath, false))
             {
                 continue;
             }
@@ -1446,7 +1524,7 @@ int CleanOldLogsInDir(const char[] relDir, int now)
             bool isExpired = false;
             int fileEpochDays = ParseLogFilenameEpochDays(filename);
 
-            if (todayEpochDays > 0 && fileEpochDays > 0 && (todayEpochDays - fileEpochDays) > g_iMaxLogDays)
+            if (todayEpochDays > 0 && fileEpochDays > 0 && (todayEpochDays - fileEpochDays) > g_Logger.maxLogDays)
             {
                 isExpired = true;
             }
@@ -1542,9 +1620,9 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
         FormatEx(
             executorPrefix,
             sizeof(executorPrefix),
-            " [%s <%s>]",
-            safeClientName,
-            clientAuth
+                 " [%s <%s>]",
+                 safeClientName,
+                 clientAuth
         );
     }
 
@@ -1584,11 +1662,11 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
 
         return WriteLogLine(
             "[%s]%s %s (Target: %s <%s>)",
-            safeLogtag,
-            executorPrefix,
-            safeMessage,
-            safeTargetName,
-            targetAuth
+                            safeLogtag,
+                            executorPrefix,
+                            safeMessage,
+                            safeTargetName,
+                            targetAuth
         );
     }
 
@@ -1620,18 +1698,18 @@ void ResolvePluginTag(Handle source, Identity ident, char[] buffer, int maxlen)
  */
 void CloseAdminLogFile()
 {
-    if (g_hAdminLogFile != null)
+    if (g_Logger.adminLogFile != null)
     {
-        if (g_bLogDirty)
+        if (g_Logger.logDirty)
         {
-            if (g_hAdminLogFile.Flush())
+            if (g_Logger.adminLogFile.Flush())
             {
-                g_bFlushDegraded = false;
+                g_Logger.flushDegraded = false;
             }
-            g_bLogDirty = false;
+            g_Logger.logDirty = false;
         }
 
-        delete g_hAdminLogFile;
+        delete g_Logger.adminLogFile;
     }
 }
 
@@ -1696,7 +1774,7 @@ void TrimIncompleteUtf8(char[] buffer, int startIdx, int endIdx)
  */
 bool WriteLogLine(const char[] format, any ...)
 {
-    if (g_sAdminLogPath[0] == '\0')
+    if (g_Logger.adminLogPath[0] == '\0')
     {
         return false;
     }
@@ -1727,17 +1805,17 @@ bool WriteLogLine(const char[] format, any ...)
         {
             if (IsCharNumeric(line[i + 2]) && IsCharNumeric(line[i + 3])
                 && line[i + 4] == '/'
-                && IsCharNumeric(line[i + 5]) && IsCharNumeric(line[i + 6])
-                && line[i + 7] == '/'
-                && IsCharNumeric(line[i + 8]) && IsCharNumeric(line[i + 9])
-                && IsCharNumeric(line[i + 10]) && IsCharNumeric(line[i + 11])
-                && line[i + 12] == ' ' && line[i + 13] == '-' && line[i + 14] == ' '
-                && IsCharNumeric(line[i + 15]) && IsCharNumeric(line[i + 16])
-                && line[i + 17] == ':'
-                && IsCharNumeric(line[i + 18]) && IsCharNumeric(line[i + 19])
-                && line[i + 20] == ':'
-                && IsCharNumeric(line[i + 21]) && IsCharNumeric(line[i + 22])
-                && line[i + 23] == ':')
+            && IsCharNumeric(line[i + 5]) && IsCharNumeric(line[i + 6])
+            && line[i + 7] == '/'
+            && IsCharNumeric(line[i + 8]) && IsCharNumeric(line[i + 9])
+            && IsCharNumeric(line[i + 10]) && IsCharNumeric(line[i + 11])
+            && line[i + 12] == ' ' && line[i + 13] == '-' && line[i + 14] == ' '
+            && IsCharNumeric(line[i + 15]) && IsCharNumeric(line[i + 16])
+            && line[i + 17] == ':'
+            && IsCharNumeric(line[i + 18]) && IsCharNumeric(line[i + 19])
+            && line[i + 20] == ':'
+            && IsCharNumeric(line[i + 21]) && IsCharNumeric(line[i + 22])
+            && line[i + 23] == ':')
             {
                 line[i + 23] = '_';
                 i += 23;
@@ -1745,48 +1823,48 @@ bool WriteLogLine(const char[] format, any ...)
         }
     }
 
-    if (g_hAdminLogFile == null)
+    if (g_Logger.adminLogFile == null)
     {
         int now = GetTime();
-        if (now < g_iNextOpenRetry)
+        if (now < g_Logger.nextOpenRetry)
         {
             return false;
         }
 
         char fullLogDir[PLATFORM_MAX_PATH];
-        BuildPath(Path_SM, fullLogDir, sizeof(fullLogDir), "%s", g_sLogDir);
+        BuildPath(Path_SM, fullLogDir, sizeof(fullLogDir), "%s", g_Logger.logDir);
 
         if (!DirExists(fullLogDir))
         {
-            g_iNextOpenRetry = now + 5;
+            g_Logger.nextOpenRetry = now + 5;
             ReportLogErrorSafe("Log directory '%s' is missing; refusing to open log file.", fullLogDir);
             return false;
         }
 
-        g_hAdminLogFile = OpenFile(g_sAdminLogPath, "a");
-        if (g_hAdminLogFile == null)
+        g_Logger.adminLogFile = OpenFile(g_Logger.adminLogPath, "a");
+        if (g_Logger.adminLogFile == null)
         {
-            g_iNextOpenRetry = now + 5;
-            ReportLogErrorSafe("Failed to open admin log file '%s' for writing; falling back to main SourceMod log.", g_sAdminLogPath);
+            g_Logger.nextOpenRetry = now + 5;
+            ReportLogErrorSafe("Failed to open admin log file '%s' for writing; falling back to main SourceMod log.", g_Logger.adminLogPath);
             return false;
         }
 
-        g_iNextOpenRetry = 0;
+        g_Logger.nextOpenRetry = 0;
     }
 
-    if (g_hAdminLogFile.WriteLine("%s", line))
+    if (g_Logger.adminLogFile.WriteLine("%s", line))
     {
-        g_bLogDirty = true;
+        g_Logger.logDirty = true;
         return true;
     }
 
     /* Close broken file handle on I/O error (e.g., ENOSPC / read-only remount) and rate-limit retries */
-    delete g_hAdminLogFile;
-    g_bLogDirty = false;
-    g_bFlushDegraded = true;
-    g_iNextOpenRetry = GetTime() + 5;
+    delete g_Logger.adminLogFile;
+    g_Logger.logDirty = false;
+    g_Logger.flushDegraded = true;
+    g_Logger.nextOpenRetry = GetTime() + 5;
 
-    ReportLogErrorSafe("Failed to write to admin log file '%s'; falling back to main SourceMod log.", g_sAdminLogPath);
+    ReportLogErrorSafe("Failed to write to admin log file '%s'; falling back to main SourceMod log.", g_Logger.adminLogPath);
     return false;
 }
 
@@ -1805,16 +1883,16 @@ bool WriteLogLine(const char[] format, any ...)
  */
 public Action OnLogAction(Handle source, Identity ident, int client, int target, const char[] message)
 {
-    if (g_iLogActionDepth >= MAX_LOG_ACTION_DEPTH)
+    if (g_Logger.logActionDepth >= MAX_LOG_ACTION_DEPTH)
     {
         return Plugin_Continue;
     }
 
-    g_iLogActionDepth++;
+    g_Logger.logActionDepth++;
     Action result = HandleLogAction(source, ident, client, target, message);
-    g_iLogActionDepth--;
+    g_Logger.logActionDepth--;
 
-    if (g_iLogActionDepth == 0)
+    if (g_Logger.logActionDepth == 0)
     {
         FlushDeferredErrors();
     }
@@ -1833,19 +1911,19 @@ Action HandleLogAction(Handle source, Identity ident, int client, int target, co
     }
 
     /* Catch midnight rollovers even on long-running single-map servers */
-    if (GetTime() >= g_iNextMidnight)
+    if (GetTime() >= g_Logger.nextMidnight)
     {
         UpdateDateAndPaths();
     }
 
     if (client == 0)
     {
-        if (!g_bLogConsole)
+        if (!g_Logger.logConsole)
         {
             return Plugin_Continue;
         }
     }
-    else if (IsFakeClient(client) || !g_Player[client].IsLoggableAdmin(g_iMinFlags))
+    else if (IsFakeClient(client) || !g_Player[client].IsLoggableAdmin(g_PluginState.minFlags))
     {
         return Plugin_Continue;
     }
@@ -1863,7 +1941,7 @@ Action HandleLogAction(Handle source, Identity ident, int client, int target, co
         return Plugin_Continue;
     }
 
-    return (g_bKeepMainLog || g_bFlushDegraded) ? Plugin_Continue : Plugin_Handled;
+    return (g_Logger.keepMainLog || g_Logger.flushDegraded) ? Plugin_Continue : Plugin_Handled;
 }
 
 /**
@@ -1876,20 +1954,20 @@ public Action Timer_FlushAdminLog(Handle timer)
 {
     FlushDeferredErrors();
 
-    if (g_hAdminLogFile != null && g_bLogDirty)
+    if (g_Logger.adminLogFile != null && g_Logger.logDirty)
     {
-        if (g_hAdminLogFile.Flush())
+        if (g_Logger.adminLogFile.Flush())
         {
-            g_bLogDirty = false;
-            g_bFlushDegraded = false;
+            g_Logger.logDirty = false;
+            g_Logger.flushDegraded = false;
         }
         else
         {
-            LogError("Periodic flush failed for admin log file '%s'; closing handle and mirroring to main log.", g_sAdminLogPath);
-            delete g_hAdminLogFile;
-            g_bLogDirty = false;
-            g_bFlushDegraded = true;
-            g_iNextOpenRetry = GetTime() + 5;
+            LogError("Periodic flush failed for admin log file '%s'; closing handle and mirroring to main log.", g_Logger.adminLogPath);
+            delete g_Logger.adminLogFile;
+            g_Logger.logDirty = false;
+            g_Logger.flushDegraded = true;
+            g_Logger.nextOpenRetry = GetTime() + 5;
         }
     }
 
