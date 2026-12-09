@@ -75,6 +75,47 @@ L 12/07/2026 - 23:18:45: [basecommands.smx] [CONSOLE] "Console<0><Console><Conso
 
 ---
 
+## Testing
+### 1. Boot, ConVars & Directory Sanitization
+
+| Test Case | Steps | Expected Result |
+| :--- | :--- | :--- |
+| **Default Startup** | Load `sm-admin-logging.smx` with no existing `.cfg` file. Trigger an admin action or map change. | `cfg/sourcemod/sm-admin-logging.cfg` is auto-generated and `addons/sourcemod/logs/admin_logging/LYYYYMMDD.log` is created. |
+| **Path Traversal Guard** | Set `sm_al_log_dir "../outside"` via RCON. | An error is logged and the directory safely falls back to `logs/admin_logging`. |
+| **Reserved Device Names** | Set `sm_al_log_dir "logs/CON"` or `"logs/NUL.txt"` via RCON. | An error is logged and the directory safely falls back to `logs/admin_logging`. |
+| **Root Logs Protection** | Set `sm_al_log_dir "logs"` and run `sm_al_clean`. | Standard SourceMod `L*.log` files in the root `logs/` folder are untouched. |
+| **Invalid Admin Flags (Fail-Closed)** | Set `sm_al_min_flags "b9"` (invalid flag character) and run actions as a regular admin (`b`) vs. root admin (`z`). | An error is logged; the plugin fails closed to requiring `ADMFLAG_ROOT` (`z`) rather than logging all players. |
+
+### 2. Action Capture & Filtering
+
+| Test Case | Steps | Expected Result |
+| :--- | :--- | :--- |
+| **Player Attribution** | Execute `sm_slap @me` in-game as an admin. | Entry writes as:<br>`L MM/DD/YYYY - HH:MM:SS: [basecommands.smx] [PlayerName <SteamID64>] ...` |
+| **Console / RCON Logging** | Execute `sm_kick bot` via server console with `sm_al_log_console 1`, then repeat with `sm_al_log_console 0`. | Logged with `[CONSOLE]` when set to `1`; ignored when set to `0`. |
+| **Main Log Mirroring** | Test an admin command with `sm_al_keep_main_log 0`, then `1`. | `0` suppresses duplicate lines in `addons/sourcemod/logs/L*.log`; `1` writes to both logs. |
+| **Plugin Exclusion** | Set `sm_al_ignore_plugins "basecommands, custom/myplugin.smx"` (testing with and without `.smx`) and trigger actions from those plugins. | Excluded plugins bypass the consolidated admin log and pass through to the main SourceMod log. |
+| **Map Start Marker** | Change map with `sm_al_log_map_changes 1`, then `0`. | `Map started: <mapname>` is logged under `[CONSOLE]` only when enabled (`1`). |
+
+### 3. Log Injection & UTF-8 Edge Cases
+
+| Test Case | Steps | Expected Result |
+| :--- | :--- | :--- |
+| **Delimiter & Timestamp Spoofing** | Rename a test client to `Admin] L 01/01/2026 - 00:00:00: fake` and run an admin action targeting them. | Brackets (`[`, `]`, `<`, `>`, `(`, `)`) are sanitized to `_` and the spoofed timestamp colon is neutralized (`_`). |
+| **Control Characters** | Trigger `LogAction()` containing ASCII control characters (`\r`, `\n`, `\t`, `0x7F`). | Control characters are replaced with spaces; no multi-line log injection occurs. |
+| **Multi-Byte UTF-8 Truncation** | Pass a >1,024-byte message ending in multi-byte UTF-8 characters (e.g., CJK text or emojis) with a valid target client. | String truncates cleanly on a valid UTF-8 character boundary (no `` replacement characters) and preserves the trailing `(Target: Name <SteamID64>)` tag. |
+| **Re-Entrant `LogAction()`** | Trigger a nested `LogAction()` call (up to depth 4) and an internal `ReportLogErrorSafe()` error inside `OnLogAction`. | Nested actions are captured up to `MAX_LOG_ACTION_DEPTH` without infinite recursion; deferred errors flush cleanly after `OnLogAction` returns. |
+
+### 4. Flushing, Retention & Lifecycle
+
+| Test Case | Steps | Expected Result |
+| :--- | :--- | :--- |
+| **Manual & Periodic Flush** | Trigger an admin action and immediately run `sm_al_flush` (and also test waiting 5 seconds for `Timer_FlushAdminLog`). | Buffered entries flush to disk immediately on command and every 5 seconds automatically. |
+| **Log Retention Cleanup** | Place a dummy `L20200101.log` file inside `logs/admin_logging/` and run `sm_al_clean`. | `L20200101.log` is deleted; today's active `LYYYYMMDD.log` file remains intact. |
+| **Directory Change Cleanup** | Switch `sm_al_log_dir` to `logs/admin_logging_new`, place an expired `L20200101.log` in the previous folder, and run `sm_al_clean`. | Both the active directory and tracked previous directories are swept for expired files. |
+| **Map Changes & Plugin Reload** | Change maps twice (`changelevel`), trigger an admin action on the second map, and run `sm plugins reload sm-admin-logging`. | Logging continues working across map changes; `addons/sourcemod/logs/errors_*.log` shows zero `Invalid Handle` or leak errors. |
+
+---
+
 ## Authors
 * vIr-Dan
 * Foxhound27
