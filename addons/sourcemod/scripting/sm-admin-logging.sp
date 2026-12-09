@@ -1183,15 +1183,16 @@ void UpdateLogDirectory()
 
     if (!EnsureLogDirectory(g_sLogDir))
     {
-        ReportLogErrorSafe("Failed to create or verify log directory '%s' (check OS write permissions). Falling back to 'logs'.", g_sLogDir);
-        strcopy(g_sLogDir, sizeof(g_sLogDir), "logs");
-        EnsureLogDirectory(g_sLogDir);
+        ReportLogErrorSafe("Failed to create or verify isolated log directory '%s' (check OS write permissions).", g_sLogDir);
+        g_sLogDir[0] = '\0';
+        g_sAdminLogPath[0] = '\0';
+        g_bFlushDegraded = true;
     }
 }
 
 /**
  * Recursively creates a directory path relative to addons/sourcemod/.
- * Uses restrictive 0750 (488) permissions to prevent group symlink injection.
+ * Uses restrictive 0700 (448) permissions to prevent group symlink injection.
  *
  * @param relDir    Normalized relative directory path.
  * @return          True if the directory exists or was created successfully.
@@ -1221,7 +1222,7 @@ bool EnsureLogDirectory(const char[] relDir)
             char origSep = fullPath[i];
             fullPath[i] = '\0';
 
-            if (!DirExists(fullPath) && !CreateDirectory(fullPath, 488)) /* 0750 permissions */
+            if (!DirExists(fullPath) && !CreateDirectory(fullPath, 448)) /* 0700 permissions */
             {
                 return false;
             }
@@ -1230,7 +1231,7 @@ bool EnsureLogDirectory(const char[] relDir)
         }
     }
 
-    if (!DirExists(fullPath) && !CreateDirectory(fullPath, 488))
+    if (!DirExists(fullPath) && !CreateDirectory(fullPath, 448))
     {
         return false;
     }
@@ -1246,6 +1247,13 @@ void RebuildAdminLogPath()
 {
     CloseAdminLogFile();
     g_iNextOpenRetry = 0;
+
+    if (g_sLogDir[0] == '\0' || IsProtectedRootLogsDir(g_sLogDir))
+    {
+        g_sAdminLogPath[0] = '\0';
+        g_bFlushDegraded = true;
+        return;
+    }
 
     BuildPath(
         Path_SM,
@@ -1278,20 +1286,23 @@ void UpdateDateAndPaths()
     int secsUntilMidnight = 86400 - (hours * 3600 + mins * 60 + secs);
     g_iNextMidnight = now + (secsUntilMidnight > 3600 ? 3600 : secsUntilMidnight);
 
-    if (dateChanged)
+    if (dateChanged && g_sLogDir[0] != '\0')
     {
         if (!EnsureLogDirectory(g_sLogDir))
         {
-            ReportLogErrorSafe("Failed to create or verify log directory '%s' (check OS write permissions). Falling back to 'logs'.", g_sLogDir);
-            strcopy(g_sLogDir, sizeof(g_sLogDir), "logs");
-            EnsureLogDirectory(g_sLogDir);
+            ReportLogErrorSafe("Failed to create or verify isolated log directory '%s' (check OS write permissions).", g_sLogDir);
+            g_sLogDir[0] = '\0';
+            g_sAdminLogPath[0] = '\0';
+            g_bFlushDegraded = true;
         }
-
-        RebuildAdminLogPath();
-
-        if (g_bConfigsExecuted)
+        else
         {
-            CleanAllTrackedLogDirs(now);
+            RebuildAdminLogPath();
+
+            if (g_bConfigsExecuted)
+            {
+                CleanAllTrackedLogDirs(now);
+            }
         }
     }
 }
@@ -1739,6 +1750,16 @@ bool WriteLogLine(const char[] format, any ...)
         int now = GetTime();
         if (now < g_iNextOpenRetry)
         {
+            return false;
+        }
+
+        char fullLogDir[PLATFORM_MAX_PATH];
+        BuildPath(Path_SM, fullLogDir, sizeof(fullLogDir), "%s", g_sLogDir);
+
+        if (!DirExists(fullLogDir))
+        {
+            g_iNextOpenRetry = now + 5;
+            ReportLogErrorSafe("Log directory '%s' is missing; refusing to open log file.", fullLogDir);
             return false;
         }
 
