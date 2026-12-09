@@ -1062,7 +1062,7 @@ public void OnPluginStart()
         "Deletes expired LYYYYMMDD.log files older than sm_al_max_days immediately."
     );
 
-    AutoExecConfig(true, "sm-admin-logging");
+    AutoExecConfig(true, "plugin.sm-admin-logging");
     g_Logger.UpdateDateAndPaths(g_PluginState.configsExecuted);
 
     /* Initialize client slot indices and cache SteamIDs on late-load */
