@@ -191,7 +191,7 @@ fetch_rg_include() {
         return 0
     fi
 
-    /* Fetch from the standardized src/scripting/include/ root in rg-sourcemod-libraries */
+    # Fetch from the standardized src/scripting/include/ root in rg-sourcemod-libraries
     local url="${RG_RAW_BASE}/src/scripting/include/${rel_path}"
     local dest="${RG_INC_CACHE}/${rel_path}"
     local tmp="${dest}.tmp"
