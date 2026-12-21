@@ -89,9 +89,73 @@ while [ $# -gt 0 ]; do
 done
 
 # Resolve spcomp64 path from CLI argument, SPCOMP64 env var, PATH, or /opt/sourcemod default.
+# Explicit overrides (--spcomp64 or SPCOMP64) always take precedence over auto-downloading.
 SPCOMP="${CLI_SPCOMP:-${SPCOMP64:-$(command -v spcomp64 || true)}}"
 if [ -z "${SPCOMP}" ] && [ -x "/opt/sourcemod/scripting/spcomp64" ]; then
     SPCOMP="/opt/sourcemod/scripting/spcomp64"
+fi
+
+# Automatically fetch the latest SourceMod 1.12 Linux release from AlliedModders if spcomp64 is not already provided.
+if [ -z "${SPCOMP}" ]; then
+    SM_CACHE_DIR="${REPO_ROOT}/.cache/sourcemod-1.12"
+    mkdir -p "${SM_CACHE_DIR}"
+
+    # Helper using curl or wget so the script works on minimal Debian 13.8 environments without extra dependencies.
+    fetch_url() {
+        local url="$1"
+        local dest="$2"
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL "${url}" -o "${dest}"
+        elif command -v wget >/dev/null 2>&1; then
+            wget -qO "${dest}" "${url}"
+        else
+            echo "Error: Neither curl nor wget is available to download SourceMod 1.12." >&2
+            return 1
+        fi
+    }
+
+    echo "==> spcomp64 not found locally; resolving latest SourceMod 1.12 Linux release..."
+    # Query GitHub's latest release redirect URL for alliedmodders/sourcemod to extract the 1.12.0.XXXX tag.
+    LATEST_TAG=""
+    if command -v curl >/dev/null 2>&1; then
+        LATEST_EFFECTIVE_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com" || true)"
+        LATEST_TAG="$(printf '%s\n' "${LATEST_EFFECTIVE_URL}" | sed -nE 's#.*/tag/(1\.12\.[0-9]+\.[0-9]+)$#\1#p')"
+    fi
+
+    # Construct the official GitHub release asset URL when a 1.12 tag is resolved, or fall back to AlliedModders' official 1.12 drop pointer.
+    if [ -n "${LATEST_TAG}" ]; then
+        SM_BUILD_NUM="${LATEST_TAG##*.}"
+        SM_ARCHIVE="sourcemod-1.12.0-git${SM_BUILD_NUM}-linux.tar.gz"
+        SM_URL="https://github.com{LATEST_TAG}/${SM_ARCHIVE}"
+    else
+        SM_POINTER_FILE="${SM_CACHE_DIR}/sourcemod-latest-linux"
+        fetch_url "https://alliedmods.net" "${SM_POINTER_FILE}"
+        SM_ARCHIVE="$(tr -d '[:space:]' < "${SM_POINTER_FILE}")"
+        if [ -z "${SM_ARCHIVE}" ]; then
+            echo "Error: Failed to resolve latest SourceMod 1.12 Linux archive name." >&2
+            exit 1
+        fi
+        SM_BUILD_NUM="$(printf '%s\n' "${SM_ARCHIVE}" | sed -nE 's/^sourcemod-1\.12\.[0-9]+-git([0-9]+)-linux\.tar\.gz$/\1/p')"
+        if [ -n "${SM_BUILD_NUM}" ]; then
+            SM_URL="https://github.com{SM_BUILD_NUM}/${SM_ARCHIVE}"
+        else
+            SM_URL="https://alliedmods.net{SM_ARCHIVE}"
+        fi
+    fi
+
+    # Download and extract the SourceMod 1.12 archive into .cache/sourcemod-1.12 if not already cached.
+    SM_EXTRACT_DIR="${SM_CACHE_DIR}/${SM_ARCHIVE%.tar.gz}"
+    if [ ! -x "${SM_EXTRACT_DIR}/addons/sourcemod/scripting/spcomp64" ]; then
+        echo "==> Downloading ${SM_ARCHIVE} from ${SM_URL}..."
+        SM_TARBALL="${SM_CACHE_DIR}/${SM_ARCHIVE}"
+        fetch_url "${SM_URL}" "${SM_TARBALL}"
+        rm -rf "${SM_EXTRACT_DIR}"
+        mkdir -p "${SM_EXTRACT_DIR}"
+        tar -xzf "${SM_TARBALL}" -C "${SM_EXTRACT_DIR}"
+        rm -f "${SM_TARBALL}"
+    fi
+
+    SPCOMP="${SM_EXTRACT_DIR}/addons/sourcemod/scripting/spcomp64"
 fi
 
 if [ -z "${SPCOMP}" ] || [ ! -x "${SPCOMP}" ]; then
