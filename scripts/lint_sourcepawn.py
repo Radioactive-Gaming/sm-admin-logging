@@ -110,16 +110,50 @@ def strip_comments_and_strings(source: str) -> str:
 def collect_globals(clean_source: str) -> set[str]:
     """Collect top-level global variable identifiers outside blocks and prototypes."""
     globals_found: set[str] = set()
+    # Exclude SourcePawn 1.12 built-in types and declaration keywords so multi-line
+    # function headers (e.g., `stock char\nFunc(...)`) never register types as globals.
+    non_global_tokens = {
+        "Action",
+        "Handle",
+        "Plugin",
+        "any",
+        "bool",
+        "char",
+        "const",
+        "enum",
+        "float",
+        "forward",
+        "function",
+        "int",
+        "methodmap",
+        "myinfo",
+        "native",
+        "operator",
+        "property",
+        "public",
+        "static",
+        "stock",
+        "struct",
+        "typedef",
+        "typeset",
+        "void",
+    }
     depth = 0
     for line in clean_source.splitlines():
         stripped = line.strip()
         if depth == 0 and stripped and not stripped.startswith("#"):
-            if "(" not in stripped and not stripped.startswith(
-                    ("enum ", "methodmap ", "typedef ", "typeset ", "struct ")):
+            # Only inspect complete single-line variable declarations (ending with ';' or containing '=').
+            if (
+                "(" not in stripped
+                and (";" in stripped or "=" in stripped)
+                and not stripped.startswith(
+                    ("enum ", "methodmap ", "typedef ", "typeset ", "struct ", "forward ", "native ")
+                )
+            ):
                 match = re.match(
                     r"^(?:static\s+|const\s+|stock\s+|public\s+)*[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)",
                     stripped)
-                if match and match.group(1) not in {"function", "operator", "myinfo"}:
+                if match and match.group(1) not in non_global_tokens:
                     globals_found.add(match.group(1))
         depth += line.count("{") - line.count("}")
     return globals_found
