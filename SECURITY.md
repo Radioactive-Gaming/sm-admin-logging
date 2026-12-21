@@ -25,7 +25,7 @@ If you discover a potential security issue (such as log injection, path traversa
 
 ### What to Include in Your Report
 To help us investigate and resolve the issue quickly, please include:
-* **Plugin Version & SourceMod Version** (e.g., `sm-admin-logging v2.0.0` on SourceMod `1.12.X`).
+* **Plugin Version & SourceMod Version** (e.g., `sm-admin-logging v2.0.1` on SourceMod `1.12.X`).
 * **Game / Server Environment** (e.g., Team Fortress 2 on Debian 13.8).
 * **Description of the Vulnerability** and its potential impact.
 * **Step-by-Step Reproduction Instructions** or proof-of-concept configuration/commands.

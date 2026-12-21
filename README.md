@@ -17,15 +17,18 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 
 ## Requirements
 * **Game:** Team Fortress 2 (or compatible Source engine game)
-* **SourceMod:** 1.12 or newer
+* **Server OS:** Debian 13.8 (64-bit) or compatible 64-bit Linux dedicated server host
+* **SourceMod:** 1.12 or newer (64-bit compliant)
 
 ---
 
 ## Installation
-1. Download or compile `sm-admin-logging.smx`.
-2. Place `sm-admin-logging.smx` into `addons/sourcemod/plugins/`.
+1. Download the latest `sm-admin-logging-v*-sm1.12-linux-x64.tar.gz` release archive and `SHA256SUMS` from GitHub
+   Releases (or compile from source on your build host).
+2. Verify the archive checksum (`sha256sum -c SHA256SUMS`) and extract `addons/` into your server's game directory
+   (`addons/sourcemod/plugins/sm-admin-logging.smx`).
 3. Restart the server, change the map, or run `sm plugins load sm-admin-logging`.
-4. Edit the auto-generated configuration file at `cfg/sourcemod/sm-admin-logging.cfg` as needed.
+4. Edit the auto-generated configuration file at `cfg/sourcemod/plugin.sm-admin-logging.cfg` as needed.
 
 ---
 
@@ -33,7 +36,7 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 
 | ConVar | Default | Range / Values | Description |
 | :--- | :--- | :--- | :--- |
-| `sm_al_version` | `2.0.0` | Read-only | Displays the running version of Admin Logging. |
+| `sm_al_version` | `2.0.1` | Read-only | Displays the running version of Admin Logging. |
 | `sm_al_keep_main_log` | `0` | `0` or `1` | Whether to also write admin actions to the standard SourceMod log (`1` = Yes, `0` = No). |
 | `sm_al_max_days` | `30` | `0` – `365` | Delete `LYYYYMMDD.log` files older than this many days on boot and midnight rollover (`0` = Disable). |
 | `sm_al_log_console` | `1` | `0` or `1` | Whether to log console and RCON admin actions (`1` = Yes, `0` = No). |
@@ -67,10 +70,22 @@ L 12/07/2026 - 23:18:45: [basecommands.smx] [CONSOLE] "Console<0><Console><Conso
 ---
 
 ## Compiling from Source
-1. Copy `scripting/sm-admin-logging.sp` into your SourceMod `addons/sourcemod/scripting/` folder.
-2. Run the SourcePawn compiler:
+1. Ensure SourceMod 1.12+ (`spcomp64` and its `include/` directory) is available on your build host.
+2. Run the automated GNU/Linux build and verification script from the repository root (optionally pass `--spcomp64` if
+   `spcomp64` is not in `PATH`):
    ```bash
-   ./spcomp64 sm-admin-logging.sp -o../plugins/sm-admin-logging.smx
+   ./scripts/build.sh --spcomp64 /path/to/sourcemod/scripting/spcomp64
+   ```
+3. Or run individual verification steps manually:
+   ```bash
+   # Audit SourcePawn 1.12 syntax, Doxygen docblocks, and anti-patterns (Python 3.13+)
+   python3 scripts/lint_sourcepawn.py src/scripting
+
+   # Compile with 64-bit SourcePawn compiler (warnings treated as errors)
+   /path/to/sourcemod/scripting/spcomp64 src/scripting/sm-admin-logging.sp -i/path/to/sourcemod/scripting/include -E -o sm-admin-logging.smx
+
+   # (Optional) Generate and verify Doxygen HTML documentation into build/docs/html/
+   doxygen Doxyfile
    ```
 
 ---

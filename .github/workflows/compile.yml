@@ -1,0 +1,180 @@
+# GitHub Actions workflow to compile and test all SourcePawn 1.12 plugins.
+# Runs strictly on GitHub-hosted ubuntu-latest runners without external runners.
+name: Compile Admin Logging
+
+on:
+  push:
+    branches:
+      - main
+      - repo-fix
+    paths:
+      # Trigger CI whenever SourcePawn source files, translations, or this workflow change.
+      - 'src/scripting/**'
+      - 'src/translations/**'
+      - 'scripts/**'
+      - 'Doxyfile'
+      - '.github/workflows/compile.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      # Validate SourcePawn compilation and translations on pull requests targeting main.
+      - 'src/scripting/**'
+      - 'src/translations/**'
+      - 'scripts/**'
+      - 'Doxyfile'
+      - '.github/workflows/compile.yml'
+  workflow_dispatch:
+
+# Restrict GITHUB_TOKEN to read-only repository access (least-privilege security baseline).
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build All SourcePawn Plugins (SourceMod 1.12 64-bit)
+    # Enforce GitHub-hosted runner; external runners are prohibited by organization policy.
+    runs-on: ubuntu-latest
+
+    steps:
+      # Check out repository contents using the official GitHub first-party action.
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # Enforce strict Unix LF line endings across repository files and validate
+      # SourceMod KeyValues translation files before compiling.
+      - name: Validate Unix LF line endings and translation files
+        run: |
+          set -euo pipefail
+          # Fail immediately if any tracked source or workflow file contains Windows CRLF (\r\n).
+          if grep -rnI $'\r' src/ scripts/ .github/ Doxyfile; then
+            echo "Error: Windows CRLF line endings detected. Convert all files to Unix LF." >&2
+            exit 1
+          fi
+
+          # Validate and stage translation files if src/translations exists.
+          if [ -d "src/translations" ]; then
+            # Verify UTF-8 encoding, balanced braces, "en" presence, and format-specifier parity.
+            python3 scripts/validate_translations.py src/translations
+
+            mkdir -p build/addons/sourcemod/translations
+            while IFS= read -r -d '' phrase_file; do
+              # Preserve directory hierarchy (including language subdirectories like de/, ru/, etc.).
+              rel_path="${phrase_file#src/translations/}"
+              dest_dir="build/addons/sourcemod/translations/$(dirname "${rel_path}")"
+              mkdir -p "${dest_dir}"
+              cp "${phrase_file}" "${dest_dir}/"
+            done < <(find src/translations -type f -name '*.phrases.txt' -print0)
+          fi
+
+      # Audit all SourcePawn .sp and .inc files for Doxygen documentation and removed
+      # legacy SourcePawn constructs, enum struct isolation, and per-tick anti-patterns.
+      - name: Audit SourcePawn 1.12 compliance and Doxygen comments
+        run: |
+          set -euo pipefail
+          python3 scripts/lint_sourcepawn.py src/scripting
+
+      # Download and extract only the 64-bit SourcePawn compiler (spcomp64) and official
+      # SourceMod 1.12 include headers from the official alliedmodders/sourcemod GitHub Releases.
+      - name: Download and extract SourceMod 1.12 compiler
+        env:
+          # Authenticate gh CLI against the GitHub API to prevent unauthenticated rate limits.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/sm
+          # Resolve the newest SourceMod 1.12.0 release tag so future 1.13+ latest tags are never pulled.
+          SM_112_TAG="$(gh release list --repo alliedmodders/sourcemod --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("1.12.0."))][0].tagName')"
+          if [ -z "${SM_112_TAG}" ] || [ "${SM_112_TAG}" = "null" ]; then
+            echo "Error: Unable to resolve a SourceMod 1.12.0 release tag from alliedmodders/sourcemod." >&2
+            exit 1
+          fi
+          echo "Downloading SourceMod ${SM_112_TAG} from GitHub Releases..."
+          gh release download "${SM_112_TAG}" \
+            --repo alliedmodders/sourcemod \
+            --pattern 'sourcemod-1.12.0-git*-linux.tar.gz' \
+            --output /tmp/sm/sourcemod.tar.gz
+          tar -xzf /tmp/sm/sourcemod.tar.gz -C /tmp/sm addons/sourcemod/scripting/spcomp64 addons/sourcemod/scripting/include
+          chmod +x /tmp/sm/addons/sourcemod/scripting/spcomp64
+
+      # Discover and compile every .sp file under src/scripting using spcomp64 with -E
+      # (treat all warnings as errors) to guarantee strict SourcePawn 1.12 64-bit compliance.
+      - name: Compile all plugins with spcomp64 (treat warnings as errors)
+        run: |
+          set -euo pipefail
+          mkdir -p build/addons/sourcemod/plugins
+          SPCOMP="/tmp/sm/addons/sourcemod/scripting/spcomp64"
+          SM_INC="/tmp/sm/addons/sourcemod/scripting/include"
+          LOCAL_INC="src/scripting/include"
+
+          # Build optional local include flag only if src/scripting/include exists.
+          INC_ARGS=("-i${SM_INC}")
+          if [ -d "${LOCAL_INC}" ]; then
+            INC_ARGS+=("-i${LOCAL_INC}")
+          fi
+
+          # Recursively discover all .sp files in src/scripting and fail immediately if none exist.
+          mapfile -d '' SP_FILES < <(find src/scripting -type f -name '*.sp' -print0)
+          if [ ${#SP_FILES[@]} -eq 0 ]; then
+            echo "Error: No .sp files found in src/scripting." >&2
+            exit 1
+          fi
+
+          for sp_file in "${SP_FILES[@]}"; do
+            plugin_name="$(basename "${sp_file}" .sp)"
+            out_smx="build/addons/sourcemod/plugins/${plugin_name}.smx"
+
+            # Guard against duplicate .sp filenames in subdirectories silently overwriting each other.
+            if [ -e "${out_smx}" ]; then
+              echo "Error: Duplicate plugin output name ${out_smx} generated from ${sp_file}." >&2
+              exit 1
+            fi
+            echo "Compiling ${sp_file} -> ${out_smx}"
+            "${SPCOMP}" \
+              "${sp_file}" \
+              "${INC_ARGS[@]}" \
+              -E \
+              -o"${out_smx}"
+
+            # Verify the compiled .smx file is non-empty and begins with the SMX magic header (SPFF / 53504646).
+            if [ ! -s "${out_smx}" ]; then
+              echo "Error: Compiled binary ${out_smx} is missing or empty." >&2
+              exit 1
+            fi
+            magic_hex="$(od -An -tx1 -N4 "${out_smx}" | tr -d ' \n')"
+            if [ "${magic_hex}" != "46465053" ]; then
+              echo "Error: Invalid SMX header (${magic_hex}) in ${out_smx}; expected 46465053 (little-endian SPFF)." >&2
+              exit 1
+            fi
+          done
+
+      # Upload all compiled .smx binaries and staged translations as a deployment-ready artifact.
+      - name: Upload compiled .smx artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: sm-admin-logging-sm1.12-x64
+          path: build/addons/sourcemod/
+          if-no-files-found: error
+
+      # Install Doxygen from official Ubuntu repositories and generate HTML documentation
+      # using Doxyfile (configured with WARN_AS_ERROR = YES to catch broken docblocks).
+      - name: Generate and verify Doxygen HTML documentation
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends doxygen
+          doxygen Doxyfile
+
+          # Verify Doxygen produced the expected HTML entrypoint.
+          if [ ! -s "build/docs/html/index.html" ]; then
+            echo "Error: Doxygen failed to generate build/docs/html/index.html." >&2
+            exit 1
+          fi
+
+      # Upload generated Doxygen HTML documentation as a build artifact.
+      - name: Upload Doxygen HTML documentation artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: sm-admin-logging-doxygen-html
+          path: build/docs/html/
+          if-no-files-found: error
