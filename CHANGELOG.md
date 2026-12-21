@@ -1,5 +1,31 @@
 # Change Log
 
+## v2.1.0 - 2026-12-21
+
+### Added
+
+- **Discord Webhook Alerts:** Forward admin actions to Discord channels as formatted embeds (`sm_al_discord_webhook`, `sm_al_discord_color`, `sm_al_discord_ping_role`).
+- **Shared Daily Logger:** Adopted Radioactive Gaming's `daily_logger` library for `LYYYYMMDD.log` rotation, cleanup, and buffered writes without truncating long messages or target details.
+- **Auto Build Downloads:** Updated `./scripts/build.sh` to fetch SourceMod 1.12, `rg-sourcemod-libraries`, and `ripext` headers automatically when missing.
+- **SourcePawn 1.12 Linting:** Enforced SourcePawn 1.12 syntax, strict semicolons, Doxygen comments, and Unix `LF` endings across repository files.
+
+### Changed
+
+- **Internal State Isolation:** Separated runtime webhook settings from plugin configuration state and queued internal validation warnings safely outside active log callbacks.
+- **Build & Release Checks:** Prioritized local project headers, enabled full compiler optimization, and verified compiled `.smx` binary headers before packaging.
+
+### Fixed
+
+- **Self-Targeted Commands:** Running admin commands on yourself (`@me`) now includes `(Target: ...)` attribution in logs and Discord embeds.
+- **Disconnecting Player & Bot Attribution:** Actions logged while a player or bot is disconnecting now keep the target's cached name and `<SteamID64>` or `<BOT>` tag instead of `"Disconnected"` or `<UNKNOWN>`.
+- **Safe Name Lookups:** Verified player name lookups succeed before updating cached names.
+- **Build & Linter Fixes:** Fixed `.smx` magic header checks and multi-line block tracking in the SourcePawn linter.
+
+### Security
+
+- **Discord Mention & Markdown Guards:** Escaped Markdown characters in embeds and locked down mentions so only `sm_al_discord_ping_role` can be pinged.
+- **Protected Webhook URL & Recursion Guard:** Marked `sm_al_discord_webhook` as `FCVAR_PROTECTED` and prevented internal errors from triggering recursive log loops.
+
 ## v2.0.1 - 2026-12-09
 
 ### Changed
