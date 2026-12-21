@@ -112,7 +112,7 @@ def collect_globals(clean_source: str) -> set[str]:
                 match = re.match(
                     r"^(?:static\s+|const\s+|stock\s+|public\s+)*[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)",
                     stripped)
-                if match and match.group(1) not in {"function", "operator"}:
+                if match and match.group(1) not in {"function", "operator", "myinfo"}:
                     globals_found.add(match.group(1))
         depth += line.count("{") - line.count("}")
     return globals_found
@@ -155,13 +155,16 @@ def lint_file(file_path: Path) -> list[str]:
     # Scan brace-delimited blocks for enum struct global accesses and expensive tick calls.
     lines = clean_text.splitlines()
     in_enum_struct = False
+    enum_opened = False
     enum_depth = 0
     in_tick_hook = ""
+    tick_opened = False
     tick_depth = 0
 
     for line_no, line in enumerate(lines, start=1):
         if not in_enum_struct and re.match(r"^\s*enum\s+struct\s+[A-Za-z_][A-Za-z0-9_]*", line):
             in_enum_struct = True
+            enum_opened = False
             enum_depth = 0
 
         if in_enum_struct:
@@ -173,13 +176,17 @@ def lint_file(file_path: Path) -> list[str]:
                         f"{file_path}:{line_no}: Global variable '{tok}' referenced inside enum struct."
                     )
             enum_depth += line.count("{") - line.count("}")
-            if enum_depth <= 0 and "{" in "".join(lines[max(0, line_no - 3):line_no]):
+            if enum_depth > 0:
+                enum_opened = True
+            elif enum_opened:
                 in_enum_struct = False
+                enum_opened = False
 
         if not in_tick_hook:
             for hook_name in TICK_HOOKS:
                 if re.search(rf"\b{hook_name}\s*\(", line):
                     in_tick_hook = hook_name
+                    tick_opened = False
                     tick_depth = 0
                     break
 
@@ -190,8 +197,11 @@ def lint_file(file_path: Path) -> list[str]:
                         f"{file_path}:{line_no}: Expensive native '{tok}' called inside {in_tick_hook}."
                     )
             tick_depth += line.count("{") - line.count("}")
-            if tick_depth <= 0 and "{" in "".join(lines[max(0, line_no - 3):line_no]):
+            if tick_depth > 0:
+                tick_opened = True
+            elif tick_opened:
                 in_tick_hook = ""
+                tick_opened = False
 
     return errors
 
