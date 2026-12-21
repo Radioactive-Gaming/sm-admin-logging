@@ -2,63 +2,67 @@
 
 *Inspired by [Bailopan's original plugin](https://alliedmods.net).*
 
-A lightweight, high-performance SourceMod plugin that intercepts all administrative actions (`OnLogAction`) and writes them to a consolidated daily log file (`LYYYYMMDD.log`).
+Admin Logging is a lightweight SourceMod plugin that captures every admin command and action on your server and saves them into a single, easy-to-read daily log file (`LYYYYMMDD.log`), with optional real-time Discord alerts.
 
 ## Features
-* **Consolidated Daily Logs:** Groups all admin actions into clean daily files (`LYYYYMMDD.log`) with automatic midnight rollover.
-* **Automatic SteamID64 Enrichment:** Appends executor and target `SteamID64` identifiers whenever they are absent from the original plugin's log string—preserving target metadata even after kick or ban disconnects.
-* **Map-Start Context:** Optionally logs a map-start marker (`sm_al_log_map_changes`) whenever a map loads so log entries are easy to trace by map.
-* **Configurable Filtering & Plugin Exclusions:** Filter logged actions by admin flag letters (`sm_al_min_flags`), toggle console/RCON logging (`sm_al_log_console`), and exclude noisy utility plugins (`sm_al_ignore_plugins`).
-* **Automated & On-Demand Log Rotation:** Automatically deletes expired `LYYYYMMDD.log` files on server boot, config reload, and midnight rollover (`sm_al_max_days`), with root commands (`sm_al_flush`, `sm_al_clean`) for manual flushing and cleanup.
-* **High-Performance Buffered I/O:** Keeps a single persistent `File` handle open and flushes buffered writes every 5 seconds to minimize disk overhead.
-* **Defense-in-Depth Hardening:** Strips control characters (`\n`, `\r`, `\x1b`) to prevent log injection, confines custom directories strictly under `addons/sourcemod/logs/`, prefers Steam-validated IDs, and falls back to the main SourceMod log if custom file writing fails.
+* **One Clean Daily Log:** Groups all admin actions into a single daily file (`LYYYYMMDD.log`) that automatically rolls over at midnight.
+* **Automatic SteamID64 Details:** Adds missing `SteamID64` tags for both the admin and the target player—even if the target was just kicked or banned.
+* **Map-Start Markers:** Optionally logs a marker (`sm_al_log_map_changes`) whenever a map loads so you can easily tell which map an action happened on.
+* **Flexible Filtering:** Filter logs by admin flag letters (`sm_al_min_flags`), toggle console and RCON logging (`sm_al_log_console`), and skip noisy plugins (`sm_al_ignore_plugins`).
+* **Automatic & Manual Cleanup:** Automatically deletes old `LYYYYMMDD.log` files on server startup, config reload, and midnight rollover (`sm_al_max_days`), plus `sm_al_flush` and `sm_al_clean` commands for immediate control.
+* **Low-Overhead Disk Writes:** Keeps a single log file open and flushes buffered entries every 5 seconds so disk I/O stays light during busy matches.
+* **Real-Time Discord Alerts:** Optionally posts formatted embeds to a Discord channel (`sm_al_discord_webhook`) with custom embed colors (`sm_al_discord_color`), optional role mentions (`sm_al_discord_ping_role`), Markdown escaping, and mention lockdown.
+* **Built-In Safety Guards:** Strips hidden control and text-direction characters (`\n`, `\r`, `\x1b`, Unicode C1/Bidi controls) so player names cannot forge fake log lines, locks custom log folders inside `addons/sourcemod/logs/`, prefers Steam-verified IDs, and falls back to the standard SourceMod log if writing fails.
 
 ---
 
 ## Requirements
-* **Game:** Team Fortress 2 (or compatible Source engine game)
-* **Server OS:** Debian 13.8 (64-bit) or compatible 64-bit Linux dedicated server host
-* **SourceMod:** 1.12 or newer (64-bit compliant)
+* **Game:** Team Fortress 2 (or any compatible Source engine game)
+* **Server OS:** Debian 13.8 (64-bit) or any compatible 64-bit Linux dedicated server
+* **SourceMod:** 1.12 or newer (64-bit)
+* **Shared Libraries (for building from source):** [rg-sourcemod-libraries](https://github.com) (`rg_client_cache.inc`, `rg_daily_logger.inc`, `rg_deferred_errors.inc`, `rg_discord_webhook.inc`, `rg_utf8.inc`)
+* **Extensions:** `ripext` (REST in Pawn — optional, needed only if you enable `sm_al_discord_webhook`)
 
 ---
 
 ## Installation
-1. Download the latest `sm-admin-logging-v*-sm1.12-linux-x64.tar.gz` release archive and `SHA256SUMS` from GitHub
-   Releases (or compile from source on your build host).
-2. Verify the archive checksum (`sha256sum -c SHA256SUMS`) and extract `addons/` into your server's game directory
-   (`addons/sourcemod/plugins/sm-admin-logging.smx`).
-3. Restart the server, change the map, or run `sm plugins load sm-admin-logging`.
-4. Edit the auto-generated configuration file at `cfg/sourcemod/plugin.sm-admin-logging.cfg` as needed.
+1. Download the latest `sm-admin-logging-v*-sm1.12-linux-x64.tar.gz` archive and `SHA256SUMS` file from GitHub Releases (or compile from source).
+2. Verify the download (`sha256sum -c SHA256SUMS`) and extract `addons/` into your game server folder (`addons/sourcemod/plugins/sm-admin-logging.smx`).
+3. Restart your server, change the map, or run `sm plugins load sm-admin-logging`.
+4. Customize your settings in the auto-generated config file at `cfg/sourcemod/plugin.sm-admin-logging.cfg`.
 
 ---
 
 ## ConVars
 
-| ConVar | Default | Range / Values | Description |
+| ConVar | Default | Accepted Values | What It Does |
 | :--- | :--- | :--- | :--- |
-| `sm_al_version` | `2.0.1` | Read-only | Displays the running version of Admin Logging. |
-| `sm_al_keep_main_log` | `0` | `0` or `1` | Whether to also write admin actions to the standard SourceMod log (`1` = Yes, `0` = No). |
-| `sm_al_max_days` | `30` | `0` – `365` | Delete `LYYYYMMDD.log` files older than this many days on boot and midnight rollover (`0` = Disable). |
-| `sm_al_log_console` | `1` | `0` or `1` | Whether to log console and RCON admin actions (`1` = Yes, `0` = No). |
-| `sm_al_log_map_changes` | `1` | `0` or `1` | Whether to log a map-start marker when a map loads (`1` = Yes, `0` = No). |
-| `sm_al_log_dir` | `logs/admin_logging` | Path under `logs/` | Directory relative to `addons/sourcemod/` where daily admin logs are stored. Must remain inside `logs/`. |
-| `sm_al_min_flags` | `""` | Admin flag letters | Minimum admin flag letters required to log a player's actions (e.g., `"b"` or `"bc"`). Leave empty (`""`) to log any player with an admin entry or any flag. |
-| `sm_al_ignore_plugins` | `""` | Comma-separated filenames | Comma-separated list of plugin filenames to exclude from admin logging (e.g., `"afk_manager.smx,mapchooser.smx"`). |
+| `sm_al_version` | `2.1.0` | Read-only | Shows the running version of Admin Logging. |
+| `sm_al_keep_main_log` | `0` | `0` or `1` | Also write admin actions to the standard SourceMod log (`1` = Yes, `0` = No). |
+| `sm_al_max_days` | `30` | `0` – `365` | Delete `LYYYYMMDD.log` files older than this many days on startup and midnight rollover (`0` = Keep forever). |
+| `sm_al_log_console` | `1` | `0` or `1` | Include console and RCON admin actions (`1` = Yes, `0` = No). |
+| `sm_al_log_map_changes` | `1` | `0` or `1` | Log a `Map started` marker whenever a map loads (`1` = Yes, `0` = No). |
+| `sm_al_log_dir` | `logs/admin_logging` | Subfolder inside `logs/` | Folder relative to `addons/sourcemod/` where daily admin logs are saved. Must stay inside `logs/`. |
+| `sm_al_min_flags` | `""` | Admin flag letters | Minimum admin flag letters required to log a player's actions (for example, `"b"` or `"bc"`). Leave blank (`""`) to log any admin. |
+| `sm_al_ignore_plugins` | `""` | Comma-separated filenames | Comma-separated list of plugins to exclude from admin logging (for example, `"afk_manager.smx,mapchooser.smx"`). |
+| `sm_al_discord_webhook` | `""` | HTTPS Discord webhook URL | Protected Discord webhook URL (`https://discord.com...`) for real-time embed alerts (`""` = Disabled). |
+| `sm_al_discord_color` | `"15105570"` | Decimal integer (`0` – `16777215`) | Decimal RGB color code for Discord webhook embeds (default `15105570` / `#E67E22`). |
+| `sm_al_discord_ping_role` | `""` | 17–20 digit Role ID | Optional Discord Role ID to mention on webhook alerts (only this role can be pinged). |
 
 ---
 
 ## Admin Commands
 
-| Command | Flag | Description |
+| Command | Required Flag | What It Does |
 | :--- | :--- | :--- |
-| `sm_al_flush` | `ADMFLAG_ROOT` (`z`) | Immediately flushes any buffered admin log entries to disk. |
+| `sm_al_flush` | `ADMFLAG_ROOT` (`z`) | Immediately writes any buffered admin log entries to disk. |
 | `sm_al_clean` | `ADMFLAG_ROOT` (`z`) | Immediately deletes expired `LYYYYMMDD.log` files older than `sm_al_max_days`. |
 
 ---
 
 ## Example Log Output
 
-Logs are written to `addons/sourcemod/logs/admin_logging/LYYYYMMDD.log` (e.g., `L20261207.log`):
+Logs are saved in `addons/sourcemod/logs/admin_logging/LYYYYMMDD.log` (for example, `L20261207.log`):
 
 ```text
 L 12/07/2026 - 23:14:00: [sm-admin-logging.smx] Map started: pl_upward
@@ -70,64 +74,64 @@ L 12/07/2026 - 23:18:45: [basecommands.smx] [CONSOLE] "Console<0><Console><Conso
 ---
 
 ## Compiling from Source
-1. Ensure SourceMod 1.12+ (`spcomp64` and its `include/` directory) is available on your build host.
-2. Run the automated GNU/Linux build and verification script from the repository root (optionally pass `--spcomp64` if
-   `spcomp64` is not in `PATH`):
+1. Run the build script from the repository root. It automatically downloads SourceMod 1.12, `rg-sourcemod-libraries`, and `ripext` headers if they aren't installed locally (or pass `--spcomp64` to use your own compiler):
    ```bash
    ./scripts/build.sh --spcomp64 /path/to/sourcemod/scripting/spcomp64
    ```
-3. Or run individual verification steps manually:
+2. Or run each check manually:
    ```bash
-   # Audit SourcePawn 1.12 syntax, Doxygen docblocks, and anti-patterns (Python 3.13+)
+   # Check SourcePawn 1.12 syntax and documentation comments (Python 3.13+)
    python3 scripts/lint_sourcepawn.py src/scripting
 
-   # Compile with 64-bit SourcePawn compiler (warnings treated as errors)
-   /path/to/sourcemod/scripting/spcomp64 src/scripting/sm-admin-logging.sp -i/path/to/sourcemod/scripting/include -E -o sm-admin-logging.smx
+   # Compile with the 64-bit SourcePawn compiler (warnings treated as errors)
+   /path/to/sourcemod/scripting/spcomp64 src/scripting/sm-admin-logging.sp -isrc/scripting/include -i/path/to/sourcemod/scripting/include --require-semicolons -O2 -E -o sm-admin-logging.smx
 
-   # (Optional) Generate and verify Doxygen HTML documentation into build/docs/html/
+   # (Optional) Build Doxygen HTML documentation into build/docs/html/
    doxygen Doxyfile
    ```
 
 ---
 
 ## Testing
-### 1. Boot, ConVars & Directory Sanitization
+### 1. Startup, Settings & Folder Protection
 
-| Test Case | Steps | Expected Result |
+| Test Case | How to Test | What Should Happen |
 | :--- | :--- | :--- |
-| **Default Startup** | Load `sm-admin-logging.smx` with no existing `.cfg` file. Trigger an admin action or map change. | `cfg/sourcemod/plugin.sm-admin-logging.cfg` is auto-generated and `addons/sourcemod/logs/admin_logging/LYYYYMMDD.log` is created. |
-| **Path Traversal Guard** | Set `sm_al_log_dir "../outside"` via RCON. | An error is logged and the directory safely falls back to `logs/admin_logging`. |
-| **Reserved Device Names** | Set `sm_al_log_dir "logs/CON"` or `"logs/NUL.txt"` via RCON. | An error is logged and the directory safely falls back to `logs/admin_logging`. |
-| **Root Logs Protection** | Set `sm_al_log_dir "logs"` and run `sm_al_clean`. | Standard SourceMod `L*.log` files in the root `logs/` folder are untouched. |
-| **Invalid Admin Flags (Fail-Closed)** | Set `sm_al_min_flags "b9"` (invalid flag character) and run actions as a regular admin (`b`) vs. root admin (`z`). | An error is logged; the plugin fails closed to requiring `ADMFLAG_ROOT` (`z`) rather than logging all players. |
+| **First-Time Startup** | Load `sm-admin-logging.smx` without an existing `.cfg` file and run an admin command or change the map. | `cfg/sourcemod/plugin.sm-admin-logging.cfg` is created automatically and `addons/sourcemod/logs/admin_logging/LYYYYMMDD.log` begins logging. |
+| **Folder Traversal Guard** | Set `sm_al_log_dir "../outside"` via RCON. | An error is logged and the plugin safely falls back to `logs/admin_logging`. |
+| **Reserved Windows Names** | Set `sm_al_log_dir "logs/CON"` or `"logs/NUL.txt"` via RCON. | An error is logged and the plugin safely falls back to `logs/admin_logging`. |
+| **Root Logs Protection** | Set `sm_al_log_dir "logs"` and run `sm_al_clean`. | Standard SourceMod `L*.log` files in the root `logs/` folder are never touched. |
+| **Invalid Admin Flags** | Set `sm_al_min_flags "b9"` and test actions as a regular admin (`b`) versus a root admin (`z`). | An error is logged and the plugin safely requires root (`z`) access instead of logging everyone. |
 
 ### 2. Action Capture & Filtering
 
-| Test Case | Steps | Expected Result |
+| Test Case | How to Test | What Should Happen |
 | :--- | :--- | :--- |
-| **Player Attribution** | Execute `sm_slap @me` in-game as an admin. | Entry writes as:<br>`L MM/DD/YYYY - HH:MM:SS: [basecommands.smx] [PlayerName <SteamID64>] ...` |
-| **Console / RCON Logging** | Execute `sm_kick bot` via server console with `sm_al_log_console 1`, then repeat with `sm_al_log_console 0`. | Logged with `[CONSOLE]` when set to `1`; ignored when set to `0`. |
-| **Main Log Mirroring** | Test an admin command with `sm_al_keep_main_log 0`, then `1`. | `0` suppresses duplicate lines in `addons/sourcemod/logs/L*.log`; `1` writes to both logs. |
-| **Plugin Exclusion** | Set `sm_al_ignore_plugins "basecommands, custom/myplugin.smx"` (testing with and without `.smx`) and trigger actions from those plugins. | Excluded plugins bypass the consolidated admin log and pass through to the main SourceMod log. |
-| **Map Start Marker** | Change map with `sm_al_log_map_changes 1`, then `0`. | `Map started: <mapname>` is logged under `[CONSOLE]` only when enabled (`1`). |
+| **Self-Targeted Commands** | Run `sm_slap @me` in-game as an admin. | Logs with both executor and target details:<br>`L MM/DD/YYYY - HH:MM:SS: [basecommands.smx] [PlayerName <SteamID64>] ... (Target: PlayerName <SteamID64>)` |
+| **Console / RCON Actions** | Run `sm_kick bot` from the server console with `sm_al_log_console 1`, then with `0`. | Logged under `[CONSOLE]` when set to `1`; skipped when set to `0`. |
+| **Main Log Mirroring** | Run an admin command with `sm_al_keep_main_log 0`, then `1`. | `0` avoids duplicate lines in `addons/sourcemod/logs/L*.log`; `1` writes to both files. |
+| **Ignored Plugins** | Set `sm_al_ignore_plugins "basecommands, custom/myplugin.smx"` and trigger actions from those plugins. | Excluded plugins skip the consolidated admin log and go to the main SourceMod log instead. |
+| **Map Start Marker** | Change maps with `sm_al_log_map_changes 1`, then `0`. | `Map started: <mapname>` appears under `[CONSOLE]` only when set to `1`. |
+| **Discord Webhook Alerts** | Set a valid `sm_al_discord_webhook` URL and optional `sm_al_discord_ping_role`, then run an admin command. | A formatted Discord embed posts in the background with escaped Markdown and pings only the configured role. |
 
-### 3. Log Injection & UTF-8 Edge Cases
+### 3. Log Injection & UTF-8 Safety
 
-| Test Case | Steps | Expected Result |
+| Test Case | How to Test | What Should Happen |
 | :--- | :--- | :--- |
-| **Delimiter & Timestamp Spoofing** | Rename a test client to `Admin] L 01/01/2026 - 00:00:00: fake` and run an admin action targeting them. | Brackets (`[`, `]`, `<`, `>`, `(`, `)`) are sanitized to `_` and the spoofed timestamp colon is neutralized (`_`). |
-| **Control Characters** | Trigger `LogAction()` containing ASCII control characters (`\r`, `\n`, `\t`, `0x7F`). | Control characters are replaced with spaces; no multi-line log injection occurs. |
-| **Multi-Byte UTF-8 Truncation** | Pass a >1,024-byte message ending in multi-byte UTF-8 characters (e.g., CJK text or emojis) with a valid target client. | String truncates cleanly on a valid UTF-8 character boundary (no `` replacement characters) and preserves the trailing `(Target: Name <SteamID64>)` tag. |
-| **Re-Entrant `LogAction()`** | Trigger a nested `LogAction()` call (up to depth 4) and an internal `ReportLogErrorSafe()` error inside `OnLogAction`. | Nested actions are captured up to `MAX_LOG_ACTION_DEPTH` without infinite recursion; deferred errors flush cleanly after `OnLogAction` returns. |
+| **Fake Brackets & Timestamps** | Rename a test player to `Admin] L 01/01/2026 - 00:00:00: fake` and target them with an admin command. | Brackets (`[`, `]`, `<`, `>`, `(`, `)`) become `_` and the fake timestamp colon is replaced with `_`. |
+| **Control Characters** | Trigger `LogAction()` with `\(\r\)`, `\n`, `\t`, or `0x7F` inside the text. | Control bytes are replaced with spaces so attackers cannot inject extra log lines. |
+| **Unicode Text-Direction & C1 Bytes** | Rename a test player with a Right-to-Left Override (`U+202E`) or `NEL` (`U+0085`) character and run an admin command. | Multi-byte control and Bidi characters are replaced with spaces so log lines cannot be visually reversed or split. |
+| **Long UTF-8 Messages** | Pass a >1,024-byte message ending in multi-byte UTF-8 characters (like CJK text or emojis) with a target player. | The message trims cleanly on a valid UTF-8 character boundary and keeps the trailing `(Target: Name <SteamID64>)` tag intact. |
+| **Nested `LogAction()` Calls** | Trigger nested `LogAction()` calls (up to depth 4) and an internal error inside `OnLogAction`. | Nested calls are logged up to `MAX_LOG_ACTION_DEPTH` without infinite loops, and deferred errors flush cleanly after `OnLogAction` finishes. |
 
-### 4. Flushing, Retention & Lifecycle
+### 4. Flushing, Cleanup & Map Changes
 
-| Test Case | Steps | Expected Result |
+| Test Case | How to Test | What Should Happen |
 | :--- | :--- | :--- |
-| **Manual & Periodic Flush** | Trigger an admin action and immediately run `sm_al_flush` (and also test waiting 5 seconds for `Timer_FlushAdminLog`). | Buffered entries flush to disk immediately on command and every 5 seconds automatically. |
-| **Log Retention Cleanup** | Place a dummy `L20200101.log` file inside `logs/admin_logging/` and run `sm_al_clean`. | `L20200101.log` is deleted; today's active `LYYYYMMDD.log` file remains intact. |
-| **Directory Change Cleanup** | Switch `sm_al_log_dir` to `logs/admin_logging_new`, place an expired `L20200101.log` in the previous folder, and run `sm_al_clean`. | Both the active directory and tracked previous directories are swept for expired files. |
-| **Map Changes & Plugin Reload** | Change maps twice (`changelevel`), trigger an admin action on the second map, and run `sm plugins reload sm-admin-logging`. | Logging continues working across map changes; `addons/sourcemod/logs/errors_*.log` shows zero `Invalid Handle` or leak errors. |
+| **Manual & Timed Flush** | Run an admin command and immediately type `sm_al_flush` (or wait 5 seconds). | Buffered entries write to disk immediately on command and automatically every 5 seconds. |
+| **Expired Log Cleanup** | Put a dummy `L20200101.log` file in `logs/admin_logging/` and run `sm_al_clean`. | `L20200101.log` is deleted while today's active `LYYYYMMDD.log` stays untouched. |
+| **Folder Change Cleanup** | Change `sm_al_log_dir` to `logs/admin_logging_new`, put an expired `L20200101.log` in the old folder, and run `sm_al_clean`. | Expired files are cleaned up in both the new folder and previously used folders. |
+| **Map Changes & Reloads** | Change maps twice (`changelevel`), run an admin command, and run `sm plugins reload sm-admin-logging`. | Logging continues normally across map changes with zero `Invalid Handle` errors in `addons/sourcemod/logs/errors_*.log`. |
 
 ---
 

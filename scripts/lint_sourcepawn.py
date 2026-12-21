@@ -51,10 +51,17 @@ import sys
 from pathlib import Path
 
 REMOVED_KEYWORDS = {"functag", "funcenum", "decl", "using"}
-BANNED_NATIVES = {"GetClientAuthString", "SQL_FastQuery"}
+BANNED_NATIVES = {
+    "GetClientAuthString",
+    "GetMaxClients",
+    "SQL_FastQuery",
+    "SQL_Connect",
+    "SQL_TQuery",
+}
+LEGACY_COLON_TAGS = ("Float:", "String:", "bool:", "Handle:", "Action:")
 EXPENSIVE_TICK_CALLS = {"FindConVar", "RegClientCookie"}
 TICK_HOOKS = {"OnPlayerRunCmd", "OnGameFrame"}
-TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[{}().;,]")
+TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*:|[A-Za-z_][A-Za-z0-9_]*|[{}().;,]")
 
 
 def strip_comments_and_strings(source: str) -> str:
@@ -103,16 +110,50 @@ def strip_comments_and_strings(source: str) -> str:
 def collect_globals(clean_source: str) -> set[str]:
     """Collect top-level global variable identifiers outside blocks and prototypes."""
     globals_found: set[str] = set()
+    # Exclude SourcePawn 1.12 built-in types and declaration keywords so multi-line
+    # function headers (e.g., `stock char\nFunc(...)`) never register types as globals.
+    non_global_tokens = {
+        "Action",
+        "Handle",
+        "Plugin",
+        "any",
+        "bool",
+        "char",
+        "const",
+        "enum",
+        "float",
+        "forward",
+        "function",
+        "int",
+        "methodmap",
+        "myinfo",
+        "native",
+        "operator",
+        "property",
+        "public",
+        "static",
+        "stock",
+        "struct",
+        "typedef",
+        "typeset",
+        "void",
+    }
     depth = 0
     for line in clean_source.splitlines():
         stripped = line.strip()
         if depth == 0 and stripped and not stripped.startswith("#"):
-            if "(" not in stripped and not stripped.startswith(
-                    ("enum ", "methodmap ", "typedef ", "typeset ", "struct ")):
+            # Only inspect complete single-line variable declarations (ending with ';' or containing '=').
+            if (
+                "(" not in stripped
+                and (";" in stripped or "=" in stripped)
+                and not stripped.startswith(
+                    ("enum ", "methodmap ", "typedef ", "typeset ", "struct ", "forward ", "native ")
+                )
+            ):
                 match = re.match(
                     r"^(?:static\s+|const\s+|stock\s+|public\s+)*[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)",
                     stripped)
-                if match and match.group(1) not in {"function", "operator", "myinfo"}:
+                if match and match.group(1) not in non_global_tokens:
                     globals_found.add(match.group(1))
         depth += line.count("{") - line.count("}")
     return globals_found
@@ -127,6 +168,13 @@ def lint_file(file_path: Path) -> list[str]:
     if not re.search(r"(^\s*/\*\*|^\s*///)", raw_text, re.MULTILINE):
         errors.append(f"{file_path}: Missing Doxygen documentation comments.")
 
+    # Enforce strict modern SourcePawn 1.12 directives on plugin entrypoints.
+    if file_path.suffix == ".sp":
+        if not re.search(r"^\s*#pragma\s+semicolon\s+1\b", raw_text, re.MULTILINE):
+            errors.append(f"{file_path}: Missing required '#pragma semicolon 1' directive.")
+        if not re.search(r"^\s*#pragma\s+newdecls\s+required\b", raw_text, re.MULTILINE):
+            errors.append(f"{file_path}: Missing required '#pragma newdecls required' directive.")
+
     clean_text = strip_comments_and_strings(raw_text)
     global_vars = collect_globals(clean_text)
 
@@ -137,6 +185,16 @@ def lint_file(file_path: Path) -> list[str]:
                 errors.append(f"{file_path}:{line_no}: Removed SourcePawn keyword '{tok}'.")
             if tok in BANNED_NATIVES:
                 errors.append(f"{file_path}:{line_no}: Banned/deprecated native '{tok}'.")
+            if tok in LEGACY_COLON_TAGS:
+                errors.append(
+                    f"{file_path}:{line_no}: Legacy Pawn colon tag '{tok}'; use transitional SourcePawn 1.12 types."
+                )
+
+        # Block legacy Pawn 'new <ident>' variable declarations (allow 'new <ClassName>(' constructors).
+        if re.search(r"\bnew\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:\[|;|=|,)", line):
+            errors.append(
+                f"{file_path}:{line_no}: Legacy 'new' variable declaration; use transitional SourcePawn 1.12 types."
+            )
 
         # Block repeating timers that omit TIMER_FLAG_NO_MAPCHANGE (prevents map-change handle leaks).
         if ("CreateTimer" in tokens or "CreateDataTimer" in tokens) and "TIMER_REPEAT" in tokens:

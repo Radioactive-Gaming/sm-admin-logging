@@ -18,6 +18,8 @@ releases/
 *.tar.gz
 *.sha256
 .sm-cache/
+# Ignore locally cached SourceMod 1.12 SDK downloads fetched by scripts/build.sh.
+.cache/
 
 # IDE & Editor Settings
 .vscode/

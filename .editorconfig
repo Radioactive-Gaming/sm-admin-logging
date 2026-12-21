@@ -1,0 +1,16 @@
+# EditorConfig rules for CLion 2026.3.1 and compatible editors.
+# Enforces Unix LF line endings, UTF-8 encoding, and consistent indentation.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+# GitHub Actions YAML workflows and CLion shared XML run configurations override indent_size
+# while inheriting indent_style = space from [*] without duplicate property warnings.
+[*.{yml,yaml,xml}]
+indent_size = 2

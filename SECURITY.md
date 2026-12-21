@@ -2,48 +2,48 @@
 
 ## Supported Versions
 
-Only the latest major release of **Admin Logging (`sm-admin-logging`)** receives active security updates and bug fixes.
+Only the latest major release of **Admin Logging (`sm-admin-logging`)** receives active security patches and bug fixes.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 2.0.x   | :white_check_mark: |
-| < 2.0.0 | :x:                |
+| 2.1.x   | :white_check_mark: |
+| < 2.1.0 | :x:                |
 
 ---
 
 ## Reporting a Vulnerability
 
-**Please do not report security vulnerabilities through public GitHub issues, discussions, or pull requests.**
+**Please do not post security vulnerabilities in public GitHub issues, discussions, or pull requests.**
 
-If you discover a potential security issue (such as log injection, path traversal, arbitrary file deletion, privilege bypass, or denial-of-service vectors), please report it privately using one of the following methods:
+If you find a potential security issue (such as log injection, path traversal, unintended file deletion, flag bypasses, or denial-of-service bugs), please report it privately:
 
 1. **GitHub Private Vulnerability Reporting (Preferred):**
-   * Navigate to the [**Security** tab of this repository](https://github.com/Radioactive-Gaming/sm-admin-logging/security).
-   * Click **Report a vulnerability** to open a private security advisory with the maintainers.
+   * Open the [**Security** tab of this repository](https://github.com).
+   * Click **Report a vulnerability** to start a private advisory with the maintainers.
 2. **Direct Maintainer Contact:**
-   * If private vulnerability reporting is unavailable, reach out directly to the repository maintainers via GitHub or AlliedModders before disclosing any details publicly.
+   * If private reporting is unavailable, message the maintainers directly on GitHub or AlliedModders before sharing details publicly.
 
-### What to Include in Your Report
-To help us investigate and resolve the issue quickly, please include:
-* **Plugin Version & SourceMod Version** (e.g., `sm-admin-logging v2.0.1` on SourceMod `1.12.X`).
-* **Game / Server Environment** (e.g., Team Fortress 2 on Debian 13.8).
-* **Description of the Vulnerability** and its potential impact.
-* **Step-by-Step Reproduction Instructions** or proof-of-concept configuration/commands.
-* **Suggested Mitigation or Patch** (if available).
+### Helpful Details to Include
+* **Plugin & SourceMod Versions** (for example, `sm-admin-logging v2.1.0` on SourceMod `1.12.X`).
+* **Server Environment** (for example, Team Fortress 2 on Debian 13.8).
+* **Summary of the Issue** and its potential impact.
+* **Reproduction Steps** or a sample configuration/command that triggers it.
+* **Suggested Fix** (if you have one).
 
 ---
 
 ## Response & Disclosure Timeline
 
-* **Acknowledgment:** We aim to acknowledge receipt of your report within **48 hours**.
-* **Investigation & Patching:** We will work to validate the issue, develop a fix, and test it on a live server environment.
-* **Coordinated Disclosure:** Once a patched release is published, we will credit you in the security advisory and release notes (unless you prefer to remain anonymous).
+* **Initial Reply:** Within **48 hours** of your report.
+* **Investigation & Fix:** We will reproduce the issue, build a fix, and test it on a live server.
+* **Coordinated Release:** Once a patched version is live, we will credit you in the security advisory and release notes (unless you prefer to remain anonymous).
 
 ---
 
-## Security Scope & Design Assumptions
+## Security Boundaries & Design Assumptions
 
-When evaluating potential issues, please keep the following server trust boundaries in mind:
-* **Trusted Administrators:** Server operators with RCON access or `ADMFLAG_ROOT` (`z`) are considered trusted administrators.
-* **Untrusted Players:** Connected game clients are treated as untrusted input sources (including player display names, chat/command arguments, and pre-validation SteamIDs).
-* **Filesystem Confinement:** All log file creation and automated rotation (`sm_al_max_days`) are strictly confined to `LYYYYMMDD.log` files within `addons/sourcemod/logs/`.
+Please keep these trust boundaries in mind when evaluating the plugin:
+* **Trusted Admins:** Server operators with RCON access or `ADMFLAG_ROOT` (`z`) are trusted administrators.
+* **Untrusted Players:** Connected players are treated as untrusted input—including display names, chat/command arguments, hidden Unicode control or text-direction characters, and unverified SteamIDs.
+* **Folder Isolation:** All log folder creation and automated log cleanup (`sm_al_max_days`) are strictly restricted to `LYYYYMMDD.log` files inside `addons/sourcemod/logs/`.
+* **Discord Webhook Protection:** `sm_al_discord_webhook` is marked `FCVAR_PROTECTED` and restricted to official `https://discord.com` (`discord.com`, `discord.com`, `discord.com`, `discordapp.com`) `/api/.../webhooks/` URLs to prevent SSRF (`CWE-918`). Player text is escaped against Markdown formatting, and `allowed_mentions` limits pings strictly to a validated 17–20 digit numeric `sm_al_discord_ping_role` ID.
