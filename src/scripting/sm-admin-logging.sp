@@ -704,14 +704,16 @@ public void OnClientAuthorized(int client, const char[] auth)
  */
 public void OnClientPutInServer(int client)
 {
+    char name[MAX_NAME_LENGTH];
+    /* Cache display name for both players and bots so mid-disconnect target
+     * attribution retains the bot's name before OnClientDisconnect_Post. */
+    if (GetClientName(client, name, sizeof(name)) && name[0] != '\0' && !StrEqual(name, "unconnected"))
+    {
+        strcopy(g_Player[client].name, sizeof(g_Player[client].name), name);
+    }
+
     if (!IsFakeClient(client))
     {
-        char name[MAX_NAME_LENGTH];
-        /* Avoid overwriting cached name if GetClientName fails */
-        if (GetClientName(client, name, sizeof(name)) && name[0] != '\0' && !StrEqual(name, "unconnected"))
-        {
-            strcopy(g_Player[client].name, sizeof(g_Player[client].name), name);
-        }
         g_Player[client].CacheClientAuth();
     }
 }
