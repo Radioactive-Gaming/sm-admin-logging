@@ -53,8 +53,9 @@
  * plugin tag, executor tag, message payload, and target attribution never truncate. */
 #define DAILY_LOG_MAX_LINE_LENGTH MAX_LOG_LINE_LENGTH
 
-#include <rg_inc/daily_logger>
-#include <rg_inc/discord_webhook>
+/* Include standardized shared RG headers from src/scripting/include/ */
+#include <daily_logger>
+#include <discord_webhook>
 #define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, Burlindw, TheOGCaptainUndies"
 #define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file."
 #define PLUGIN_NAME             "Admin logging"
