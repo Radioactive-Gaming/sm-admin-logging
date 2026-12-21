@@ -6,8 +6,8 @@ Only the latest major release of **Admin Logging (`sm-admin-logging`)** receives
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 2.0.x   | :white_check_mark: |
-| < 2.0.0 | :x:                |
+| 2.1.x   | :white_check_mark: |
+| < 2.1.0 | :x:                |
 
 ---
 
@@ -25,7 +25,7 @@ If you discover a potential security issue (such as log injection, path traversa
 
 ### What to Include in Your Report
 To help us investigate and resolve the issue quickly, please include:
-* **Plugin Version & SourceMod Version** (e.g., `sm-admin-logging v2.0.1` on SourceMod `1.12.X`).
+* **Plugin Version & SourceMod Version** (e.g., `sm-admin-logging v2.1.0` on SourceMod `1.12.X`).
 * **Game / Server Environment** (e.g., Team Fortress 2 on Debian 13.8).
 * **Description of the Vulnerability** and its potential impact.
 * **Step-by-Step Reproduction Instructions** or proof-of-concept configuration/commands.
@@ -47,3 +47,4 @@ When evaluating potential issues, please keep the following server trust boundar
 * **Trusted Administrators:** Server operators with RCON access or `ADMFLAG_ROOT` (`z`) are considered trusted administrators.
 * **Untrusted Players:** Connected game clients are treated as untrusted input sources (including player display names, chat/command arguments, and pre-validation SteamIDs).
 * **Filesystem Confinement:** All log file creation and automated rotation (`sm_al_max_days`) are strictly confined to `LYYYYMMDD.log` files within `addons/sourcemod/logs/`.
+* **Discord Webhook Security:** `sm_al_discord_webhook` is marked `FCVAR_PROTECTED`, untrusted fields are escaped against Markdown injection, and `allowed_mentions` restricts pings strictly to a validated numeric `sm_al_discord_ping_role` ID.
