@@ -34,7 +34,7 @@
  *
  * @version     2.1.0
  * @copyright   Radioactive Gaming
- * @license     GPL-3.0-or-later
+ * License:     GPL-3.0-or-later
  */
 
 #pragma semicolon 1
