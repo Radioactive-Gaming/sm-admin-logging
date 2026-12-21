@@ -873,7 +873,7 @@ void SanitizeLogField(const char[] src, char[] dest, int maxlen)
  * sanitizing untrusted delimiter and control characters in the plugin tag,
  * player names, and message payload, bounding message length so target metadata
  * can never be truncated, and always appending canonical, sanitized
- * [Name <SteamID64>] and (Target: Name <SteamID64>) attribution tags.
+ * [Name {SteamID64}] and (Target: Name {SteamID64}) attribution tags.
  *
  * @param logtag    Resolved source plugin filename tag.
  * @param client    Client index executing the action (0 for console/RCON).
