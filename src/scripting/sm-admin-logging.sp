@@ -718,6 +718,8 @@ public void OnClientAuthorized(int client, const char[] auth)
  */
 public void OnClientPutInServer(int client)
 {
+    g_Player[client].isBot = IsFakeClient(client);
+
     char name[MAX_NAME_LENGTH];
     /* Cache display name for both players and bots so mid-disconnect target
      * attribution retains the bot's name before OnClientDisconnect_Post. */
@@ -726,7 +728,7 @@ public void OnClientPutInServer(int client)
         strcopy(g_Player[client].name, sizeof(g_Player[client].name), name);
     }
 
-    if (!IsFakeClient(client))
+    if (!g_Player[client].isBot)
     {
         g_Player[client].CacheClientAuth();
     }
