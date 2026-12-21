@@ -181,26 +181,65 @@ fi
 
 LOCAL_INC="src/scripting/include"
 RG_INC_CACHE="${REPO_ROOT}/.sm-cache/include"
-RG_DAILY_LOGGER_REL="rg_inc/daily_logger.inc"
+RG_RAW_BASE="https://raw.githubusercontent.com/Radioactive-Gaming/rg-sourcemod-libraries/refs/heads/main"
 
-# Fetch the latest rg_inc/daily_logger.inc from Radioactive-Gaming/rg-sourcemod-libraries if not provided locally.
-if [ ! -f "${LOCAL_INC}/${RG_DAILY_LOGGER_REL}" ] && [ ! -f "${SM_INC}/${RG_DAILY_LOGGER_REL}" ]; then
-    RG_RAW_BASE="https://raw.githubusercontent.com/Radioactive-Gaming/rg-sourcemod-libraries/refs/heads/main"
-    RG_DAILY_LOGGER_URL="${RG_RAW_BASE}/addons/sourcemod/scripting/include/${RG_DAILY_LOGGER_REL}"
-    RG_DAILY_LOGGER_DEST="${RG_INC_CACHE}/${RG_DAILY_LOGGER_REL}"
-    RG_DAILY_LOGGER_TMP="${RG_DAILY_LOGGER_DEST}.tmp"
+# Fetch a shared include file from Radioactive-Gaming/rg-sourcemod-libraries if not already provided locally.
+fetch_rg_include() {
+    local rel_path="$1"
+    local guard_macro="$2"
+    if [ -f "${LOCAL_INC}/${rel_path}" ] || [ -f "${SM_INC}/${rel_path}" ]; then
+        return 0
+    fi
 
-    echo "==> Fetching latest ${RG_DAILY_LOGGER_REL} from Radioactive-Gaming/rg-sourcemod-libraries..."
-    mkdir -p "$(dirname "${RG_DAILY_LOGGER_DEST}")"
-    fetch_url "${RG_DAILY_LOGGER_URL}" "${RG_DAILY_LOGGER_TMP}"
-    if ! grep -q '#define[[:space:]]\+_daily_logger_included' "${RG_DAILY_LOGGER_TMP}"; then
-        rm -f "${RG_DAILY_LOGGER_TMP}"
-        echo "Error: Downloaded ${RG_DAILY_LOGGER_REL} failed header validation." >&2
+    local url="${RG_RAW_BASE}/addons/sourcemod/scripting/include/${rel_path}"
+    local dest="${RG_INC_CACHE}/${rel_path}"
+    local tmp="${dest}.tmp"
+
+    echo "==> Fetching latest ${rel_path} from Radioactive-Gaming/rg-sourcemod-libraries..."
+    mkdir -p "$(dirname "${dest}")"
+    fetch_url "${url}" "${tmp}"
+    if ! grep -Eq "^#define[[:space:]]+${guard_macro}\\b" "${tmp}"; then
+        rm -f "${tmp}"
+        echo "Error: Downloaded ${rel_path} failed header guard validation (${guard_macro})." >&2
         exit 1
     fi
-    tr -d '\r' < "${RG_DAILY_LOGGER_TMP}" > "${RG_DAILY_LOGGER_DEST}"
-    rm -f "${RG_DAILY_LOGGER_TMP}"
-fi
+    tr -d '\r' < "${tmp}" > "${dest}"
+    rm -f "${tmp}"
+}
+
+fetch_rg_include "rg_inc/daily_logger.inc" "_daily_logger_included"
+fetch_rg_include "rg_inc/discord_webhook.inc" "_discord_webhook_included"
+
+# Fetch REST in Pawn (ripext) headers from Radioactive-Gaming/sm-ripext if not already provided locally.
+RAW_GH_SUB="raw"
+RAW_GH_DOMAIN="githubusercontent.com"
+RIPEXT_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/sm-ripext/refs/heads/main/pawn/scripting/include"
+fetch_ripext_include() {
+    local rel_path="$1"
+    local expected_pattern="$2"
+    if [ -f "${LOCAL_INC}/${rel_path}" ] || [ -f "${SM_INC}/${rel_path}" ]; then
+        return 0
+    fi
+
+    local url="${RIPEXT_RAW_BASE}/${rel_path}"
+    local dest="${RG_INC_CACHE}/${rel_path}"
+    local tmp="${dest}.tmp"
+
+    echo "==> Fetching latest ${rel_path} from Radioactive-Gaming/sm-ripext..."
+    mkdir -p "$(dirname "${dest}")"
+    fetch_url "${url}" "${tmp}"
+    if ! grep -Eq "${expected_pattern}" "${tmp}"; then
+        rm -f "${tmp}"
+        echo "Error: Downloaded ${rel_path} failed content validation (${expected_pattern})." >&2
+        exit 1
+    fi
+    tr -d '\r' < "${tmp}" > "${dest}"
+    rm -f "${tmp}"
+}
+
+fetch_ripext_include "ripext.inc" "^#define[[:space:]]+_ripext_included_\\b"
+fetch_ripext_include "ripext/json.inc" "methodmap[[:space:]]+JSONObject\\b"
+fetch_ripext_include "ripext/http.inc" "methodmap[[:space:]]+HTTPRequest\\b"
 
 BUILD_DIR="build"
 PKG_DIR="${BUILD_DIR}/package"
