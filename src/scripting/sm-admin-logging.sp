@@ -42,19 +42,19 @@
 
 #include <sourcemod>
 
-#define MAX_STEAMID64_LENGTH    18
-#define MAX_SAFE_MESSAGE_LENGTH 1024
-#define MAX_LOG_LINE_LENGTH     2048
-#define MAX_DEFERRED_ERRORS     8
-#define MAX_DEFERRED_ERROR_LEN  256
-#define MAX_LOG_ACTION_DEPTH    4
+#define MAX_STEAMID64_LENGTH    18      /**< Maximum buffer size for 64-bit SteamID strings. */
+#define MAX_SAFE_MESSAGE_LENGTH 1024    /**< Maximum sanitized action message payload length. */
+#define MAX_LOG_LINE_LENGTH     2048    /**< Maximum total formatted daily log line length. */
+#define MAX_DEFERRED_ERRORS     8       /**< Maximum queued deferred error entries inside OnLogAction. */
+#define MAX_DEFERRED_ERROR_LEN  256     /**< Maximum byte length of a deferred error message. */
+#define MAX_LOG_ACTION_DEPTH    4       /**< Maximum allowed OnLogAction re-entrancy recursion depth. */
 
 /* Override rg_daily_logger.inc and rg_deferred_errors.inc limits before inclusion
  * so full timestamp, plugin tag, executor tag, message payload, and target attribution never truncate. */
-#define DAILY_LOG_MAX_LINE_LENGTH MAX_LOG_LINE_LENGTH
-#define RG_MAX_DEFERRED_ERRORS    MAX_DEFERRED_ERRORS
-#define RG_MAX_DEFERRED_ERROR_LEN MAX_DEFERRED_ERROR_LEN
-#define RG_MAX_STEAMID64_LENGTH   MAX_STEAMID64_LENGTH
+#define DAILY_LOG_MAX_LINE_LENGTH MAX_LOG_LINE_LENGTH /**< Overrides rg_daily_logger line buffer size. */
+#define RG_MAX_DEFERRED_ERRORS    MAX_DEFERRED_ERRORS /**< Overrides rg_deferred_errors queue capacity. */
+#define RG_MAX_DEFERRED_ERROR_LEN MAX_DEFERRED_ERROR_LEN /**< Overrides rg_deferred_errors string buffer length. */
+#define RG_MAX_STEAMID64_LENGTH   MAX_STEAMID64_LENGTH /**< Overrides rg_client_cache SteamID64 buffer length. */
 
 /* Include standardized shared RG headers from src/scripting/include/ */
 #include <rg_client_cache>
@@ -63,11 +63,11 @@
 #include <rg_discord_webhook>
 #include <rg_utf8>
 
-#define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, Burlindw, TheOGCaptainUndies"
-#define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file."
-#define PLUGIN_NAME             "Admin logging"
-#define PLUGIN_URL              "https://github.com"
-#define PLUGIN_VERSION          "2.1.0"
+#define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, Burlindw, TheOGCaptainUndies" /**< Plugin author list. */
+#define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file." /**< Plugin description string. */
+#define PLUGIN_NAME             "Admin logging" /**< Display name of the plugin. */
+#define PLUGIN_URL              "https://github.com" /**< Repository URL for plugin metadata. */
+#define PLUGIN_VERSION          "2.1.0" /**< Semantic version of the plugin. */
 
 /* Compile-time guard ensuring MAX_LOG_LINE_LENGTH can always hold the 24-byte
  * timestamp prefix, plugin tag, executor tag, MAX_SAFE_MESSAGE_LENGTH payload,
