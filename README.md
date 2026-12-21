@@ -47,7 +47,7 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 | `sm_al_min_flags` | `""` | Admin flag letters | Minimum admin flag letters required to log a player's actions (e.g., `"b"` or `"bc"`). Leave empty (`""`) to log any player with an admin entry or any flag. |
 | `sm_al_ignore_plugins` | `""` | Comma-separated filenames | Comma-separated list of plugin filenames to exclude from admin logging (e.g., `"afk_manager.smx,mapchooser.smx"`). |
 | `sm_al_discord_webhook` | `""` | Discord webhook URL | Protected Discord webhook URL for real-time embed alerts (`""` = Disabled). |
-| `sm_al_discord_color` | `"15158332"` | Decimal integer (`0` – `16777215`) | Decimal RGB color code used on Discord webhook embeds (default `15158332` / `#E74C3C`). |
+| `sm_al_discord_color` | `"15105570"` | Decimal integer (`0` – `16777215`) | Decimal RGB color code used on Discord webhook embeds (default `15105570` / `#E67E22`). |
 | `sm_al_discord_ping_role` | `""` | Numeric Discord role ID | Optional numeric Discord role ID to mention on webhook alerts (restricted via `allowed_mentions`). |
 
 ---
