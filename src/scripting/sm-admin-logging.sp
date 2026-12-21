@@ -1042,7 +1042,8 @@ void SanitizeLogField(const char[] src, char[] dest, int maxlen)
         }
         else
         {
-            switch (ch)
+            /* Replace bracket/parenthesis delimiters with underscores */
+            switch (dest[i])
             {
                 case '[', ']', '<', '>', '(', ')':
                 {
@@ -1315,7 +1316,8 @@ void UpdateDiscordPingRole(ConVar cvPingRole)
     if (!Discord_IsValidSnowflake(rawRole))
     {
         g_Runtime.discordPingRole[0] = '\0';
-        ReportLogErrorSafe("Invalid Discord Role ID '%s' in sm_al_discord_ping_role (must be 17-20 digits); disabling role pings.");
+        /* Pass rawRole argument to match the '%s' format specifier in ReportLogErrorSafe */
+        ReportLogErrorSafe("Invalid Discord Role ID '%s' in sm_al_discord_ping_role (must be 17-20 digits); disabling role pings.", rawRole);
         return;
     }
 
