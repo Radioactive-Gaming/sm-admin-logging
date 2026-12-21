@@ -1109,7 +1109,8 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
     if (target > 0 && target <= MaxClients)
     {
         bool targetConnected = IsClientConnected(target);
-        bool isBot = (targetConnected && IsFakeClient(target));
+        /* Check cached isBot flag so mid-disconnect bot targets still log <BOT> */
+        bool isBot = (g_Player[target].isBot || (targetConnected && IsFakeClient(target)));
 
         if (targetConnected && !isBot)
         {
