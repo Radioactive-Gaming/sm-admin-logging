@@ -217,8 +217,11 @@ fetch_rg_include() {
     rm -f "${tmp}"
 }
 
-fetch_rg_include "daily_logger.inc" "_daily_logger_included"
-fetch_rg_include "discord_webhook.inc" "_discord_webhook_included"
+fetch_rg_include "rg_utf8.inc" "_rg_utf8_included"
+fetch_rg_include "rg_deferred_errors.inc" "_rg_deferred_errors_included"
+fetch_rg_include "rg_client_cache.inc" "_rg_client_cache_included"
+fetch_rg_include "rg_daily_logger.inc" "_rg_daily_logger_included"
+fetch_rg_include "rg_discord_webhook.inc" "_rg_discord_webhook_included"
 
 # Fetch REST in Pawn (ripext) headers from Radioactive-Gaming/sm-ripext if not already provided locally.
 RIPEXT_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/sm-ripext/refs/heads/main/pawn/scripting/include"

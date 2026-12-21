@@ -49,17 +49,24 @@
 #define MAX_DEFERRED_ERROR_LEN  256
 #define MAX_LOG_ACTION_DEPTH    4
 
-/* Override daily_logger.inc line buffer size before include so full timestamp,
- * plugin tag, executor tag, message payload, and target attribution never truncate. */
+/* Override rg_daily_logger.inc and rg_deferred_errors.inc limits before inclusion
+ * so full timestamp, plugin tag, executor tag, message payload, and target attribution never truncate. */
 #define DAILY_LOG_MAX_LINE_LENGTH MAX_LOG_LINE_LENGTH
+#define RG_MAX_DEFERRED_ERRORS    MAX_DEFERRED_ERRORS
+#define RG_MAX_DEFERRED_ERROR_LEN MAX_DEFERRED_ERROR_LEN
+#define RG_MAX_STEAMID64_LENGTH   MAX_STEAMID64_LENGTH
 
 /* Include standardized shared RG headers from src/scripting/include/ */
-#include <daily_logger>
-#include <discord_webhook>
+#include <rg_client_cache>
+#include <rg_daily_logger>
+#include <rg_deferred_errors>
+#include <rg_discord_webhook>
+#include <rg_utf8>
+
 #define PLUGIN_AUTHORS          "vIr-Dan, Foxhound27, X8ETr1x, Burlindw, TheOGCaptainUndies"
 #define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file."
 #define PLUGIN_NAME             "Admin logging"
-#define PLUGIN_URL              "https://github.com/Radioactive-Gaming/sm-admin-logging"
+#define PLUGIN_URL              "https://github.com"
 #define PLUGIN_VERSION          "2.1.0"
 
 /* Compile-time guard ensuring MAX_LOG_LINE_LENGTH can always hold the 24-byte
@@ -74,136 +81,21 @@ static_assert(
  * Data Structures
  * ============================================================================ */
 
-enum struct Player
-{
-    int index;                         /**< Client slot index (1 to MaxClients). */
-    bool isBot;                        /**< True when the slot is occupied by a fake client (bot). */
-    bool authValidated;                /**< True when cached SteamIDs for the slot are Steam-validated. */
-    char auth64[MAX_STEAMID64_LENGTH]; /**< Cached 64-bit SteamID string per client slot. */
-    char name[MAX_NAME_LENGTH];        /**< Cached display name per client slot. */
-
-    /**
-     * Efficiently resets all cached SteamID strings, validation state, and
-     * display name for a client slot while preserving its client index.
-     */
-    void Reset()
-    {
-        int savedIndex = this.index;
-
-        Player def;
-        this = def;
-        this.index = savedIndex;
-    }
-
-    /**
-     * Caches the client's SteamID64 and display name.
-     * Uses temporary buffers before committing so a transient false return from
-     * GetClientAuthId(..., true) cannot overwrite previously validated SteamIDs.
-     *
-     * @return          True if a valid SteamID64 is cached, false otherwise.
-     */
-    bool CacheClientAuth()
-    {
-        /* Guard IsFakeClient with IsClientConnected so rapid disconnect transitions
-         * cannot throw a native exception and abort audit log recording. */
-        if (!IsClientConnected(this.index) || IsFakeClient(this.index))
-        {
-            return false;
-        }
-
-        if (this.name[0] == '\0')
-        {
-            char name[MAX_NAME_LENGTH];
-            /* Verify GetClientName succeeds before reading stack buffer */
-            if (GetClientName(this.index, name, sizeof(name)) && name[0] != '\0' && !StrEqual(name, "unconnected"))
-            {
-                strcopy(this.name, sizeof(this.name), name);
-            }
-        }
-
-        char auth64[MAX_STEAMID64_LENGTH];
-        bool validated = GetClientAuthId(this.index, AuthId_SteamID64, auth64, sizeof(auth64), true);
-
-        if (!validated)
-        {
-            if (this.authValidated && this.auth64[0] != '\0')
-            {
-                return true;
-            }
-
-            if (!GetClientAuthId(this.index, AuthId_SteamID64, auth64, sizeof(auth64), false))
-            {
-                return false;
-            }
-        }
-
-        strcopy(this.auth64, sizeof(this.auth64), auth64);
-        this.authValidated = validated;
-
-        return true;
-    }
-
-    /**
-     * Checks whether the client qualifies for admin action logging based on
-     * minFlags (if non-zero) or SourceMod admin/flag assignment.
-     *
-     * @param minFlags  Required admin flag bitmask (0 = any admin entry or flag).
-     * @return          True if the client's actions should be logged.
-     */
-    bool IsLoggableAdmin(int minFlags)
-    {
-        int flags = GetUserFlagBits(this.index);
-
-        if (minFlags != 0)
-        {
-            return ((flags & ADMFLAG_ROOT) != 0 || (flags & minFlags) != 0);
-        }
-
-        return (GetUserAdmin(this.index) != INVALID_ADMIN_ID || flags != 0);
-    }
-
-    /**
-     * Formats the client's SteamID64 attribution string, prefixing unvalidated
-     * ticket IDs with "UNVALIDATED:" so they cannot masquerade as verified IDs.
-     *
-     * @param buffer    Output buffer.
-     * @param maxlen    Maximum length of output buffer.
-     */
-    void FormatAuthTag(char[] buffer, int maxlen)
-    {
-        if (this.auth64[0] == '\0')
-        {
-            strcopy(buffer, maxlen, "UNKNOWN");
-        }
-        else if (!this.authValidated)
-        {
-            FormatEx(buffer, maxlen, "UNVALIDATED:%s", this.auth64);
-        }
-        else
-        {
-            strcopy(buffer, maxlen, this.auth64);
-        }
-    }
-}
-
 enum struct PluginRuntime
 {
-    bool keepMainLog;         /**< Cached boolean state of sm_al_keep_main_log. */
-    bool logConsole;          /**< Cached boolean state of sm_al_log_console. */
-    bool logMapChanges;       /**< Cached boolean state of sm_al_log_map_changes. */
-    ArrayList deferredErrors; /**< Deferred error queue emitted outside OnLogAction. */
-    int logActionDepth; /**< Current re-entrancy recursion depth inside OnLogAction. */
-    int discordColor;   /**< Cached decimal RGB embed color from sm_al_discord_color. */
+    bool keepMainLog;                            /**< Cached boolean state of sm_al_keep_main_log. */
+    bool logConsole;                             /**< Cached boolean state of sm_al_log_console. */
+    bool logMapChanges;                          /**< Cached boolean state of sm_al_log_map_changes. */
+    int logActionDepth;                          /**< Current re-entrancy recursion depth inside OnLogAction. */
+    int discordColor;                            /**< Cached decimal RGB embed color from sm_al_discord_color. */
     char discordWebhook[DISCORD_MAX_URL_LENGTH]; /**< Cached Discord webhook URL (empty = disabled). */
     char discordPingRole[32];                    /**< Optional Discord Role ID permitted to be pinged. */
 
     /**
-     * Frees the deferred error ArrayList handle and resets runtime state fields.
+     * Resets runtime state fields to their default values.
      */
     void Reset()
     {
-        delete this.deferredErrors;
-
         PluginRuntime def;
         this = def;
     }
@@ -228,58 +120,31 @@ enum struct PluginState
     }
 
     /**
-     * Parses sm_al_min_flags into a SourceMod admin flag bitmask.
-     * Fails closed immediately to ADMFLAG_ROOT if any invalid flag character is
-     * encountered so typos never silently weaken the audit logging threshold.
+     * Parses sm_al_min_flags into a SourceMod admin flag bitmask via RG_ParseAdminFlags().
+     * Fails closed immediately to ADMFLAG_ROOT if any invalid flag character is encountered.
      *
      * @param cvMinFlags  Handle to the sm_al_min_flags ConVar.
-     * @param errorQueue  Optional ArrayList to receive formatted validation errors
-     *                    without referencing global state inside an enum struct.
+     * @param errorQueue  Optional ArrayList to receive formatted validation errors.
      */
     void UpdateMinFlags(ConVar cvMinFlags, ArrayList errorQueue = null)
     {
         char flagStr[32];
         cvMinFlags.GetString(flagStr, sizeof(flagStr));
-        TrimString(flagStr);
-
-        if (flagStr[0] == '\0')
-        {
-            this.minFlags = 0;
-            return;
-        }
-
-        int parsedFlags = 0;
-        for (int i = 0; flagStr[i] != '\0'; i++)
-        {
-            AdminFlag flag;
-            if (!FindFlagByChar(flagStr[i], flag))
-            {
-                /* Queue error into caller-supplied list to keep enum struct free of global calls */
-                if (errorQueue != null && errorQueue.Length < MAX_DEFERRED_ERRORS)
-                {
-                    char err[MAX_DEFERRED_ERROR_LEN];
-                    FormatEx(err, sizeof(err), "Invalid admin flag character '%c' in sm_al_min_flags ('%s'). Failing closed to requiring root ('z') flag.", flagStr[i], flagStr);
-                    errorQueue.PushString(err);
-                }
-                this.minFlags = ADMFLAG_ROOT;
-                return;
-            }
-            parsedFlags |= FlagToBit(flag);
-        }
-
-        this.minFlags = parsedFlags;
+        this.minFlags = RG_ParseAdminFlags(
+            flagStr,
+            "sm_al_min_flags",
+            errorQueue,
+            MAX_DEFERRED_ERRORS,
+            MAX_DEFERRED_ERROR_LEN
+        );
     }
 
     /**
      * Parses sm_al_ignore_plugins into ignoredPlugins as lowercased keys for
      * fast O(1) exact relative path plugin exclusion lookups.
-     * Discards any trailing partial segment if the ConVar string hits the buffer
-     * limit so a mid-filename cutoff cannot accidentally ignore an unintended prefix.
-     * Automatically appends ".smx" if omitted by the administrator.
      *
      * @param cvIgnorePlugins  Handle to the sm_al_ignore_plugins ConVar.
-     * @param errorQueue       Optional ArrayList to receive formatted validation errors
-     *                         without referencing global state inside an enum struct.
+     * @param errorQueue       Optional ArrayList to receive formatted validation errors.
      */
     void UpdateIgnoredPlugins(ConVar cvIgnorePlugins, ArrayList errorQueue = null)
     {
@@ -297,7 +162,6 @@ enum struct PluginState
 
         if (wasTruncated)
         {
-            /* Queue truncation warning into caller-supplied list instead of calling global helper */
             if (errorQueue != null && errorQueue.Length < MAX_DEFERRED_ERRORS)
             {
                 char err[MAX_DEFERRED_ERROR_LEN];
@@ -414,13 +278,13 @@ enum struct PluginState
  * ConVars
  * ============================================================================ */
 
-ConVar g_cvIgnorePlugins; /**< Comma-separated plugin paths excluded from admin logging. */
-ConVar g_cvKeepMainLog;   /**< Whether to mirror admin actions to the main SourceMod log. */
-ConVar g_cvLogConsole;    /**< Whether to include console and RCON actions in the admin log. */
-ConVar g_cvLogDir;        /**< Target directory relative to addons/sourcemod/ for log files. */
-ConVar g_cvLogMapChanges; /**< Whether to log a map-start marker whenever a map loads. */
-ConVar g_cvMaxLogDays;    /**< Maximum retention age in days for daily admin log files. */
-ConVar g_cvMinFlags;      /**< Minimum admin flag letters required to log a player's actions. */
+ConVar g_cvIgnorePlugins;   /**< Comma-separated plugin paths excluded from admin logging. */
+ConVar g_cvKeepMainLog;     /**< Whether to mirror admin actions to the main SourceMod log. */
+ConVar g_cvLogConsole;      /**< Whether to include console and RCON actions in the admin log. */
+ConVar g_cvLogDir;          /**< Target directory relative to addons/sourcemod/ for log files. */
+ConVar g_cvLogMapChanges;   /**< Whether to log a map-start marker whenever a map loads. */
+ConVar g_cvMaxLogDays;      /**< Maximum retention age in days for daily admin log files. */
+ConVar g_cvMinFlags;        /**< Minimum admin flag letters required to log a player's actions. */
 ConVar g_cvDiscordWebhook;  /**< Optional Discord webhook URL for real-time admin log embeds. */
 ConVar g_cvDiscordColor;    /**< Decimal RGB embed accent color for Discord notifications. */
 ConVar g_cvDiscordPingRole; /**< Optional Discord Role ID permitted to be pinged in notifications. */
@@ -430,8 +294,9 @@ ConVar g_cvDiscordPingRole; /**< Optional Discord Role ID permitted to be pinged
  * ============================================================================ */
 
 DailyLogger g_DailyLogger;
+RG_DeferredErrorQueue g_ErrorQueue;
 PluginRuntime g_Runtime;
-Player g_Player[MAXPLAYERS + 1]; /**< Cached SteamID and display name state per client slot. */
+RG_ClientCache g_Player[MAXPLAYERS + 1]; /**< Cached SteamID and display name state per client slot. */
 PluginState g_PluginState;
 
 /* ============================================================================
@@ -560,17 +425,17 @@ public void OnPluginStart()
     g_Runtime.logConsole         = g_cvLogConsole.BoolValue;
     g_Runtime.logMapChanges      = g_cvLogMapChanges.BoolValue;
     g_Runtime.discordColor       = g_cvDiscordColor.IntValue;
-    g_Runtime.deferredErrors     = new ArrayList(ByteCountToCells(MAX_DEFERRED_ERROR_LEN));
+    g_ErrorQueue.Init(MAX_DEFERRED_ERRORS, MAX_DEFERRED_ERROR_LEN);
     g_PluginState.ignoredPlugins = new StringMap();
 
     /* Validate Discord webhook URL (HTTPS) and ping role ID (numeric Snowflake) on startup */
     UpdateDiscordWebhook(g_cvDiscordWebhook);
     UpdateDiscordPingRole(g_cvDiscordPingRole);
 
-    /* Pass g_Runtime.deferredErrors explicitly and flush immediately during startup */
-    g_PluginState.UpdateIgnoredPlugins(g_cvIgnorePlugins, g_Runtime.deferredErrors);
-    g_PluginState.UpdateMinFlags(g_cvMinFlags, g_Runtime.deferredErrors);
-    FlushDeferredErrors();
+    /* Pass g_ErrorQueue.entries explicitly and flush immediately during startup */
+    g_PluginState.UpdateIgnoredPlugins(g_cvIgnorePlugins, g_ErrorQueue.entries);
+    g_PluginState.UpdateMinFlags(g_cvMinFlags, g_ErrorQueue.entries);
+    g_ErrorQueue.Flush(g_Runtime.logActionDepth);
     g_DailyLogger.Init(g_cvLogDir, "logs/admin_logging", g_cvMaxLogDays.IntValue);
 
     /* Hook live ConVar changes */
@@ -623,7 +488,7 @@ public void OnPluginStart()
             }
             else
             {
-                g_Player[i].CacheClientAuth();
+                g_Player[i].CacheAuth();
             }
         }
     }
@@ -674,6 +539,15 @@ public void OnMapStart()
 }
 
 /**
+ * Called when the map ends. Clears the cached flush timer handle because
+ * SourceMod automatically frees TIMER_FLAG_NO_MAPCHANGE handles on map end.
+ */
+public void OnMapEnd()
+{
+    g_DailyLogger.StopFlushTimer();
+}
+
+/**
  * Called when a client first connects to the server. Clears any stale cached
  * SteamIDs and display name left behind by the previous occupant of the slot.
  *
@@ -708,7 +582,7 @@ public void OnClientDisconnect_Post(int client)
 public void OnClientAuthorized(int client, const char[] auth)
 {
     g_Player[client].Reset();
-    g_Player[client].CacheClientAuth();
+    g_Player[client].CacheAuth();
 }
 
 /**
@@ -732,7 +606,7 @@ public void OnClientPutInServer(int client)
 
     if (!g_Player[client].isBot)
     {
-        g_Player[client].CacheClientAuth();
+        g_Player[client].CacheAuth();
     }
 }
 
@@ -742,8 +616,9 @@ public void OnClientPutInServer(int client)
  */
 public void OnPluginEnd()
 {
-    FlushDeferredErrors();
+    g_ErrorQueue.Flush(g_Runtime.logActionDepth);
     g_DailyLogger.Reset();
+    g_ErrorQueue.Reset();
     g_Runtime.Reset();
     g_PluginState.Reset();
 }
@@ -765,38 +640,13 @@ void ReportLogErrorSafe(const char[] format, any ...)
     char formatted[MAX_DEFERRED_ERROR_LEN];
     VFormat(formatted, sizeof(formatted), format, 2);
 
-    if (g_Runtime.logActionDepth <= 0 || g_Runtime.deferredErrors == null)
+    if (g_Runtime.logActionDepth <= 0)
     {
         LogError("%s", formatted);
         return;
     }
 
-    if (g_Runtime.deferredErrors.Length < MAX_DEFERRED_ERRORS)
-    {
-        g_Runtime.deferredErrors.PushString(formatted);
-    }
-}
-
-/**
- * Flushes any queued errors accumulated while inside OnLogAction.
- */
-void FlushDeferredErrors()
-{
-    if (g_Runtime.logActionDepth > 0 || g_Runtime.deferredErrors == null || g_Runtime.deferredErrors.Length == 0)
-    {
-        return;
-    }
-
-    char errorMsg[MAX_DEFERRED_ERROR_LEN];
-    int count = g_Runtime.deferredErrors.Length;
-
-    for (int i = 0; i < count; i++)
-    {
-        g_Runtime.deferredErrors.GetString(i, errorMsg, sizeof(errorMsg));
-        LogError("%s", errorMsg);
-    }
-
-    g_Runtime.deferredErrors.Clear();
+    g_ErrorQueue.Push(formatted);
 }
 
 /* ============================================================================
@@ -833,8 +683,8 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     else if (convar == g_cvMinFlags)
     {
         /* Pass deferred error queue and flush safely if outside OnLogAction */
-        g_PluginState.UpdateMinFlags(g_cvMinFlags, g_Runtime.deferredErrors);
-        FlushDeferredErrors();
+        g_PluginState.UpdateMinFlags(g_cvMinFlags, g_ErrorQueue.entries);
+        g_ErrorQueue.Flush(g_Runtime.logActionDepth);
     }
     else if (convar == g_cvLogDir)
     {
@@ -842,7 +692,6 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
         strcopy(prevDir, sizeof(prevDir), g_DailyLogger.logDir);
 
         g_DailyLogger.UpdateLogDirectory(g_cvLogDir);
-        g_DailyLogger.RebuildLogPath();
 
         if (!DailyLog_IsProtectedRootDir(prevDir) && !StrEqual(prevDir, g_DailyLogger.logDir, false))
         {
@@ -861,14 +710,14 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     else if (convar == g_cvIgnorePlugins)
     {
         /* Pass deferred error queue and flush safely if outside OnLogAction */
-        g_PluginState.UpdateIgnoredPlugins(g_cvIgnorePlugins, g_Runtime.deferredErrors);
-        FlushDeferredErrors();
+        g_PluginState.UpdateIgnoredPlugins(g_cvIgnorePlugins, g_ErrorQueue.entries);
+        g_ErrorQueue.Flush(g_Runtime.logActionDepth);
     }
     else if (convar == g_cvDiscordWebhook)
     {
-        /* Validate HTTPS scheme immediately on live ConVar update */
+        /* Validate HTTPS Discord webhook URL immediately on live ConVar update */
         UpdateDiscordWebhook(g_cvDiscordWebhook);
-        FlushDeferredErrors();
+        g_ErrorQueue.Flush(g_Runtime.logActionDepth);
     }
     else if (convar == g_cvDiscordColor)
     {
@@ -878,7 +727,7 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     {
         /* Validate numeric Discord Snowflake ID immediately on live ConVar update */
         UpdateDiscordPingRole(g_cvDiscordPingRole);
-        FlushDeferredErrors();
+        g_ErrorQueue.Flush(g_Runtime.logActionDepth);
     }
 }
 
@@ -980,14 +829,14 @@ public Action Command_CleanAdminLogs(int client, int args)
 }
 
 /* ============================================================================
- * SteamID64 & Admin Eligibility Helpers
+ * Field Sanitization
  * ============================================================================ */
 
 /**
- * Copies and sanitizes an untrusted string in a single pass:
- * - Preserves UTF-8 character boundaries on truncation.
+ * Copies and sanitizes an untrusted string:
+ * - Preserves UTF-8 character boundaries on truncation via RG_Utf8_CopyClamped().
+ * - Neutralizes ASCII/Unicode control and Bidi characters via RG_Utf8_NeutralizeControls().
  * - Replaces bracket/parenthesis delimiters ('[', ']', '<', '>', '(', ')') with '_'.
- * - Replaces ASCII control characters (0x01-0x1F, 0x7F) with spaces.
  *
  * @param src       Source string.
  * @param dest      Sanitized output buffer.
@@ -1000,55 +849,16 @@ void SanitizeLogField(const char[] src, char[] dest, int maxlen)
         return;
     }
 
-    int copiedLen = strcopy(dest, maxlen, src);
+    int len = RG_Utf8_CopyClamped(src, dest, maxlen);
+    RG_Utf8_NeutralizeControls(dest, 0, len);
 
-    if (copiedLen >= maxlen - 1)
+    for (int i = 0; i < len; i++)
     {
-        TrimIncompleteUtf8(dest, 0, maxlen - 1);
-    }
-
-    /* Using hex char literals + range guard for UTF-8 safety */
-    for (int i = 0; dest[i] != '\0'; i++)
-    {
-        int byteVal = view_as<int>(dest[i]) & 0xFF;
-
-        if ((byteVal > 0x00 && byteVal < 0x20) || byteVal == 0x7F)
+        switch (dest[i])
         {
-            dest[i] = ' ';
-        }
-        /* Neutralize UTF-8 C1 control characters (U+0080..U+009F, e.g. NEL U+0085) */
-        else if (byteVal == 0xC2 && dest[i + 1] != '\0')
-        {
-            int nextByte = view_as<int>(dest[i + 1]) & 0xFF;
-            if (nextByte >= 0x80 && nextByte <= 0x9F)
+            case '[', ']', '<', '>', '(', ')':
             {
-                dest[i] = ' ';
-                dest[i + 1] = ' ';
-                i++;
-            }
-        }
-        /* Neutralize UTF-8 Line Separator (U+2028) and Paragraph Separator (U+2029) */
-        else if (byteVal == 0xE2 && dest[i + 1] != '\0' && dest[i + 2] != '\0')
-        {
-            int b2 = view_as<int>(dest[i + 1]) & 0xFF;
-            int b3 = view_as<int>(dest[i + 2]) & 0xFF;
-            if (b2 == 0x80 && (b3 == 0xA8 || b3 == 0xA9))
-            {
-                dest[i] = ' ';
-                dest[i + 1] = ' ';
-                dest[i + 2] = ' ';
-                i += 2;
-            }
-        }
-        else
-        {
-            /* Replace bracket/parenthesis delimiters with underscores */
-            switch (dest[i])
-            {
-                case '[', ']', '<', '>', '(', ')':
-                {
-                    dest[i] = '_';
-                }
+                dest[i] = '_';
             }
         }
     }
@@ -1061,9 +871,9 @@ void SanitizeLogField(const char[] src, char[] dest, int maxlen)
 /**
  * Formats and writes a single admin log entry to the consolidated daily file,
  * sanitizing untrusted delimiter and control characters in the plugin tag,
- * player names, and message payload in a single pass, bounding message length
- * so target metadata can never be truncated, and always appending canonical,
- * sanitized [Name <SteamID64>] and (Target: Name <SteamID64>) attribution tags.
+ * player names, and message payload, bounding message length so target metadata
+ * can never be truncated, and always appending canonical, sanitized
+ * [Name <SteamID64>] and (Target: Name <SteamID64>) attribution tags.
  *
  * @param logtag    Resolved source plugin filename tag.
  * @param client    Client index executing the action (0 for console/RCON).
@@ -1095,7 +905,7 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
 
         if (clientConnected)
         {
-            g_Player[client].CacheClientAuth();
+            g_Player[client].CacheAuth();
         }
 
         char rawClientName[MAX_NAME_LENGTH];
@@ -1143,7 +953,7 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
 
         if (targetConnected && !isBot)
         {
-            g_Player[target].CacheClientAuth();
+            g_Player[target].CacheAuth();
         }
 
         char rawTargetName[MAX_NAME_LENGTH];
@@ -1193,7 +1003,7 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
 
         if (written >= sizeof(payload) - 1)
         {
-            TrimIncompleteUtf8(payload, 0, sizeof(payload) - 1);
+            RG_Utf8_TrimIncomplete(payload, 0, sizeof(payload) - 1);
         }
 
         if (g_Runtime.discordWebhook[0] != '\0')
@@ -1209,7 +1019,7 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
 
     if (written >= sizeof(payload) - 1)
     {
-        TrimIncompleteUtf8(payload, 0, sizeof(payload) - 1);
+        RG_Utf8_TrimIncomplete(payload, 0, sizeof(payload) - 1);
     }
 
     if (g_Runtime.discordWebhook[0] != '\0')
@@ -1268,8 +1078,8 @@ void SendAdminLogDiscordWebhook(
 }
 
 /**
- * Validates and caches sm_al_discord_webhook, requiring an HTTPS URL without
- * control or whitespace characters.
+ * Validates and caches sm_al_discord_webhook, requiring an official HTTPS Discord
+ * webhook URL without control or whitespace characters.
  *
  * @param cvWebhook Handle to the sm_al_discord_webhook ConVar.
  */
@@ -1288,7 +1098,7 @@ void UpdateDiscordWebhook(ConVar cvWebhook)
     if (!Discord_IsValidWebhookUrl(rawUrl))
     {
         g_Runtime.discordWebhook[0] = '\0';
-        ReportLogErrorSafe("Invalid Discord webhook URL in sm_al_discord_webhook (must start with https://); disabling webhook notifications.");
+        ReportLogErrorSafe("Invalid Discord webhook URL in sm_al_discord_webhook; disabling webhook notifications.");
         return;
     }
 
@@ -1316,7 +1126,6 @@ void UpdateDiscordPingRole(ConVar cvPingRole)
     if (!Discord_IsValidSnowflake(rawRole))
     {
         g_Runtime.discordPingRole[0] = '\0';
-        /* Pass rawRole argument to match the '%s' format specifier in ReportLogErrorSafe */
         ReportLogErrorSafe("Invalid Discord Role ID '%s' in sm_al_discord_ping_role (must be 17-20 digits); disabling role pings.", rawRole);
         return;
     }
@@ -1333,8 +1142,6 @@ void UpdateDiscordPingRole(ConVar cvPingRole)
  */
 public void OnAdminLogWebhookComplete(HTTPResponse response, any value)
 {
-    /* HTTPResponse is a non-nullable methodmap in ripext; check its underlying
-     * Handle against INVALID_HANDLE to guard against failed requests. */
     if (view_as<Handle>(response) == INVALID_HANDLE)
     {
         ReportLogErrorSafe("Discord webhook request failed: invalid HTTPResponse handle.");
@@ -1369,54 +1176,6 @@ void ResolvePluginTag(Handle source, Identity ident, char[] buffer, int maxlen)
 }
 
 /**
- * Trims a trailing incomplete multi-byte UTF-8 sequence if truncation occurred
- * at endIdx, while preserving complete 2-, 3-, and 4-byte characters that
- * happen to end cleanly at the boundary.
- *
- * @param buffer    Null-terminated UTF-8 string buffer.
- * @param startIdx  Minimum index to inspect.
- * @param endIdx    Index of the null terminator.
- */
-void TrimIncompleteUtf8(char[] buffer, int startIdx, int endIdx)
-{
-    if (endIdx <= startIdx)
-    {
-        return;
-    }
-
-    int i = endIdx - 1;
-    while (i > startIdx && (view_as<int>(buffer[i]) & 0xC0) == 0x80)
-    {
-        i--;
-    }
-
-    int lead = view_as<int>(buffer[i]) & 0xFF;
-    if ((lead & 0x80) == 0)
-    {
-        return;
-    }
-
-    int expectedLen = 1;
-    if ((lead & 0xE0) == 0xC0)
-    {
-        expectedLen = 2;
-    }
-    else if ((lead & 0xF0) == 0xE0)
-    {
-        expectedLen = 3;
-    }
-    else if ((lead & 0xF8) == 0xF0)
-    {
-        expectedLen = 4;
-    }
-
-    if ((endIdx - i) < expectedLen)
-    {
-        buffer[i] = '\0';
-    }
-}
-
-/**
  * Global SourceMod forward invoked whenever a plugin or extension logs an
  * administrative action via LogAction(). Uses a bounded recursion depth
  * counter so legitimate nested LogAction() calls are captured while infinite
@@ -1433,8 +1192,6 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
 {
     if (g_Runtime.logActionDepth >= MAX_LOG_ACTION_DEPTH)
     {
-        /* Suppress deeply nested recursive calls rather than letting them bypass
-         * admin audit logging via Plugin_Continue. */
         ReportLogErrorSafe("Exceeded MAX_LOG_ACTION_DEPTH (%d); suppressing recursive LogAction call.", MAX_LOG_ACTION_DEPTH);
         return Plugin_Handled;
     }
@@ -1445,7 +1202,7 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
 
     if (g_Runtime.logActionDepth == 0)
     {
-        FlushDeferredErrors();
+        g_ErrorQueue.Flush(g_Runtime.logActionDepth);
     }
 
     return result;
@@ -1503,7 +1260,7 @@ Action HandleLogAction(Handle source, Identity ident, int client, int target, co
  */
 public Action Timer_FlushAdminLog(Handle timer)
 {
-    FlushDeferredErrors();
+    g_ErrorQueue.Flush(g_Runtime.logActionDepth);
 
     if (!g_DailyLogger.FlushBuffer())
     {

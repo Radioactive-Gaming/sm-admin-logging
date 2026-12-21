@@ -114,13 +114,25 @@ jobs:
           }
 
           fetch_verified_inc \
-            "${RG_RAW_BASE}/daily_logger.inc" \
-            "${SM_INC_DEST}/daily_logger.inc" \
-            '^#define[[:space:]]+_daily_logger_included\b'
+            "${RG_RAW_BASE}/rg_utf8.inc" \
+            "${SM_INC_DEST}/rg_utf8.inc" \
+            '^#define[[:space:]]+_rg_utf8_included\b'
           fetch_verified_inc \
-            "${RG_RAW_BASE}/discord_webhook.inc" \
-            "${SM_INC_DEST}/discord_webhook.inc" \
-            '^#define[[:space:]]+_discord_webhook_included\b'
+            "${RG_RAW_BASE}/rg_deferred_errors.inc" \
+            "${SM_INC_DEST}/rg_deferred_errors.inc" \
+            '^#define[[:space:]]+_rg_deferred_errors_included\b'
+          fetch_verified_inc \
+            "${RG_RAW_BASE}/rg_client_cache.inc" \
+            "${SM_INC_DEST}/rg_client_cache.inc" \
+            '^#define[[:space:]]+_rg_client_cache_included\b'
+          fetch_verified_inc \
+            "${RG_RAW_BASE}/rg_daily_logger.inc" \
+            "${SM_INC_DEST}/rg_daily_logger.inc" \
+            '^#define[[:space:]]+_rg_daily_logger_included\b'
+          fetch_verified_inc \
+            "${RG_RAW_BASE}/rg_discord_webhook.inc" \
+            "${SM_INC_DEST}/rg_discord_webhook.inc" \
+            '^#define[[:space:]]+_rg_discord_webhook_included\b'
           fetch_verified_inc \
             "${RIPEXT_RAW_BASE}/ripext.inc" \
             "${SM_INC_DEST}/ripext.inc" \
