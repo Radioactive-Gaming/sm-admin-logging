@@ -230,8 +230,10 @@ enum struct PluginState
      * encountered so typos never silently weaken the audit logging threshold.
      *
      * @param cvMinFlags  Handle to the sm_al_min_flags ConVar.
+     * @param errorQueue  Optional ArrayList to receive formatted validation errors
+     *                    without referencing global state inside an enum struct.
      */
-    void UpdateMinFlags(ConVar cvMinFlags)
+    void UpdateMinFlags(ConVar cvMinFlags, ArrayList errorQueue = null)
     {
         char flagStr[32];
         cvMinFlags.GetString(flagStr, sizeof(flagStr));
@@ -249,7 +251,13 @@ enum struct PluginState
             AdminFlag flag;
             if (!FindFlagByChar(flagStr[i], flag))
             {
-                ReportLogErrorSafe("Invalid admin flag character '%c' in sm_al_min_flags ('%s'). Failing closed to requiring root ('z') flag.", flagStr[i], flagStr);
+                /* Queue error into caller-supplied list to keep enum struct free of global calls */
+                if (errorQueue != null && errorQueue.Length < MAX_DEFERRED_ERRORS)
+                {
+                    char err[MAX_DEFERRED_ERROR_LEN];
+                    FormatEx(err, sizeof(err), "Invalid admin flag character '%c' in sm_al_min_flags ('%s'). Failing closed to requiring root ('z') flag.", flagStr[i], flagStr);
+                    errorQueue.PushString(err);
+                }
                 this.minFlags = ADMFLAG_ROOT;
                 return;
             }
@@ -267,8 +275,10 @@ enum struct PluginState
      * Automatically appends ".smx" if omitted by the administrator.
      *
      * @param cvIgnorePlugins  Handle to the sm_al_ignore_plugins ConVar.
+     * @param errorQueue       Optional ArrayList to receive formatted validation errors
+     *                         without referencing global state inside an enum struct.
      */
-    void UpdateIgnoredPlugins(ConVar cvIgnorePlugins)
+    void UpdateIgnoredPlugins(ConVar cvIgnorePlugins, ArrayList errorQueue = null)
     {
         if (this.ignoredPlugins == null)
         {
@@ -284,7 +294,13 @@ enum struct PluginState
 
         if (wasTruncated)
         {
-            ReportLogErrorSafe("sm_al_ignore_plugins exceeds maximum length (%d bytes); discarding truncated trailing entry.", sizeof(rawList) - 1);
+            /* Queue truncation warning into caller-supplied list instead of calling global helper */
+            if (errorQueue != null && errorQueue.Length < MAX_DEFERRED_ERRORS)
+            {
+                char err[MAX_DEFERRED_ERROR_LEN];
+                FormatEx(err, sizeof(err), "sm_al_ignore_plugins exceeds maximum length (%d bytes); discarding truncated trailing entry.", sizeof(rawList) - 1);
+                errorQueue.PushString(err);
+            }
 
             int lastComma = FindCharInString(rawList, ',', true);
             if (lastComma == -1)
@@ -313,7 +329,12 @@ enum struct PluginState
 
             if (segLen >= sizeof(entry))
             {
-                ReportLogErrorSafe("Ignoring overly long entry in sm_al_ignore_plugins (exceeds %d characters).", sizeof(entry) - 1);
+                if (errorQueue != null && errorQueue.Length < MAX_DEFERRED_ERRORS)
+                {
+                    char err[MAX_DEFERRED_ERROR_LEN];
+                    FormatEx(err, sizeof(err), "Ignoring overly long entry in sm_al_ignore_plugins (exceeds %d characters).", sizeof(entry) - 1);
+                    errorQueue.PushString(err);
+                }
             }
             else if (segLen > 0)
             {
@@ -334,7 +355,12 @@ enum struct PluginState
                         }
                         else
                         {
-                            ReportLogErrorSafe("Ignoring overly long entry in sm_al_ignore_plugins after '.smx' suffix (exceeds %d characters).", sizeof(entry) - 1);
+                            if (errorQueue != null && errorQueue.Length < MAX_DEFERRED_ERRORS)
+                            {
+                                char err[MAX_DEFERRED_ERROR_LEN];
+                                FormatEx(err, sizeof(err), "Ignoring overly long entry in sm_al_ignore_plugins after '.smx' suffix (exceeds %d characters).", sizeof(entry) - 1);
+                                errorQueue.PushString(err);
+                            }
                             if (nextComma == -1)
                             {
                                 break;
@@ -539,8 +565,10 @@ public void OnPluginStart()
     g_cvDiscordPingRole.GetString(g_Runtime.discordPingRole, sizeof(g_Runtime.discordPingRole));
     TrimString(g_Runtime.discordPingRole);
 
-    g_PluginState.UpdateIgnoredPlugins(g_cvIgnorePlugins);
-    g_PluginState.UpdateMinFlags(g_cvMinFlags);
+    /* Pass g_Runtime.deferredErrors explicitly and flush immediately during startup */
+    g_PluginState.UpdateIgnoredPlugins(g_cvIgnorePlugins, g_Runtime.deferredErrors);
+    g_PluginState.UpdateMinFlags(g_cvMinFlags, g_Runtime.deferredErrors);
+    FlushDeferredErrors();
     g_DailyLogger.Init(g_cvLogDir, "logs/admin_logging", g_cvMaxLogDays.IntValue);
 
     /* Hook live ConVar changes */
@@ -780,7 +808,9 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     }
     else if (convar == g_cvMinFlags)
     {
-        g_PluginState.UpdateMinFlags(g_cvMinFlags);
+        /* Pass deferred error queue and flush safely if outside OnLogAction */
+        g_PluginState.UpdateMinFlags(g_cvMinFlags, g_Runtime.deferredErrors);
+        FlushDeferredErrors();
     }
     else if (convar == g_cvLogDir)
     {
@@ -806,7 +836,9 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     }
     else if (convar == g_cvIgnorePlugins)
     {
-        g_PluginState.UpdateIgnoredPlugins(g_cvIgnorePlugins);
+        /* Pass deferred error queue and flush safely if outside OnLogAction */
+        g_PluginState.UpdateIgnoredPlugins(g_cvIgnorePlugins, g_Runtime.deferredErrors);
+        FlushDeferredErrors();
     }
     else if (convar == g_cvDiscordWebhook)
     {
