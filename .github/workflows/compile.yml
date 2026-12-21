@@ -38,7 +38,7 @@ jobs:
     steps:
       # Check out repository contents using the official GitHub first-party action.
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       # Enforce strict Unix LF line endings across repository files and validate
       # SourceMod KeyValues translation files before compiling.
@@ -208,7 +208,7 @@ jobs:
 
       # Upload all compiled .smx binaries and staged translations as a deployment-ready artifact.
       - name: Upload compiled .smx artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: sm-admin-logging-sm1.12-x64
           path: build/addons/sourcemod/
@@ -231,7 +231,7 @@ jobs:
 
       # Upload generated Doxygen HTML documentation as a build artifact.
       - name: Upload Doxygen HTML documentation artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: sm-admin-logging-doxygen-html
           path: build/docs/html/
