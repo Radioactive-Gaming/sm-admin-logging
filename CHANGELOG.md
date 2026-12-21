@@ -4,97 +4,89 @@
 
 ### Changed
 
-- Consolidated plugin globals into encapsulated `Player`, `Logger`, and `PluginState` `enum struct` types with explicit state ownership and cleanup.
-- Updated `AutoExecConfig` target to `cfg/sourcemod/plugin.sm-admin-logging.cfg` to match SourceMod plugin configuration naming conventions.
-- Standardized canonical `[Name <SteamID64>]` and `(Target: Name <SteamID64>)` attribution formatting with single-pass delimiter and control-character sanitization.
+- **Cleaner Internal State Management:** Organized player tracking, file logging, and plugin settings into structured components with automatic cleanup on unload.
+- **Standardized Config File Path:** Changed the auto-generated configuration file path to `cfg/sourcemod/plugin.sm-admin-logging.cfg` to match standard SourceMod plugin naming conventions.
+- **Consistent Log Attribution Format:** Standardized every log entry to include clean `[Name <SteamID64>]` executor tags and `(Target: Name <SteamID64>)` target tags with automatic filtering of special characters.
 
 ### Security
 
-- Added bounded `OnLogAction` re-entrancy protection (`MAX_LOG_ACTION_DEPTH`) and deferred error queueing (`ReportLogErrorSafe` / `FlushDeferredErrors`) to prevent recursive `LogError()` loops.
-- Added multi-byte UTF-8 boundary preservation (`TrimIncompleteUtf8`) on buffer truncation and mid-line timestamp neutralization in `WriteLogLine`.
-- Added Windows reserved device name checks (`IsWindowsReservedName`), root `logs/` directory protection (`IsProtectedRootLogsDir`), and prior log directory retention tracking (`prevLogDirs`).
+- **Infinite Recursion Protection:** Prevented nested admin log events and deferred internal error messages from triggering infinite logging loops.
+- **Safe UTF-8 Truncation & Timestamp Spoof Protection:** Ensured long log lines trim cleanly without breaking multi-byte characters or emojis, and neutralized fake timestamps embedded inside player names or messages.
+- **Stronger Directory & Log Cleanup Guards:** Blocked Windows reserved device names (such as `CON` or `NUL`) in custom log paths, protected core SourceMod root `logs/` files from deletion, and tracked previous log directories so old files still expire after changing `sm_al_log_dir`.
 
 ### Fixed
 
-- Added rate-limited file open/write retry backoff and automatic fallback to the main SourceMod log when custom log writes fail.
+- **Disk Write Failure Recovery:** Added automatic retry cooldowns and seamless fallback to the main SourceMod log whenever opening or writing to the custom daily log file fails.
 
 ## v2.0.0 - 2026-12-08
 
 ### Added
 
-- Consolidated daily log files (`LYYYYMMDD.log`) with automatic midnight rollover and Daylight Saving Time (DST) drift protection.
-- Automatic `SteamID64` enrichment for executors (`[Name <SteamID64>]`) and targets (`(Target: Name <SteamID64>)`) when absent from the original log message.
-- `sm_al_log_console` CVar to toggle logging of server console and RCON actions (`[CONSOLE]`).
-- `sm_al_log_map_changes` CVar to log map-start markers (`Map started: <map>`) on `OnMapStart`.
-- `sm_al_min_flags` CVar to filter logged actions by required admin flag letters.
-- `sm_al_ignore_plugins` CVar backed by an O(1) `StringMap` denylist to exclude noisy plugins by filename or basename.
-- `sm_al_log_dir` CVar to configure a custom subdirectory under `addons/sourcemod/logs/` with recursive directory creation.
-- `sm_al_max_days` CVar to automatically delete expired `LYYYYMMDD.log` files (`0`–`365` days, default `30`) on boot, config change, and midnight rollover.
-- `sm_al_flush` and `sm_al_clean` (`ADMFLAG_ROOT`) admin commands for on-demand log flushing and expired log file cleanup.
-- JavaDoc C-style docblocks and inline annotations across all file headers, ConVars, globals, and functions.
+- **Consolidated Daily Log Files:** Combined all admin activity into single daily files (`LYYYYMMDD.log`) with automatic midnight rollover and Daylight Saving Time (DST) drift protection.
+- **Automatic SteamID64 Enrichment:** Automatically appended executor (`[Name <SteamID64>]`) and target (`(Target: Name <SteamID64>)`) identifiers whenever they were missing from the original plugin's log message.
+- **Console & RCON Logging Toggle (`sm_al_log_console`):** Added a setting to include or exclude server console and RCON actions (`[CONSOLE]`).
+- **Map-Start Markers (`sm_al_log_map_changes`):** Added an option to record a `Map started: <map>` entry whenever a new map loads.
+- **Admin Flag Filtering (`sm_al_min_flags`):** Added support for filtering logged actions by required admin flag letters.
+- **Plugin Exclusion List (`sm_al_ignore_plugins`):** Added a fast denylist to exclude noisy utility plugins by filename or relative path.
+- **Custom Log Subdirectory (`sm_al_log_dir`):** Added support for storing daily logs inside a custom folder under `addons/sourcemod/logs/` with automatic folder creation.
+- **Automatic Log Rotation (`sm_al_max_days`):** Added automatic cleanup of expired `LYYYYMMDD.log` files (`0`–`365` days, default `30`) on startup, config change, and midnight rollover.
+- **Manual Flush & Cleanup Commands (`sm_al_flush`, `sm_al_clean`):** Added root admin commands to flush buffered logs to disk or delete expired log files on demand.
+- **Complete Code Documentation:** Added Doxygen docblocks and inline comments across all plugin headers, settings, and functions.
 
 ### Changed
 
-- Replaced per-admin `logs/admin_<STEAMID3>.log` files with consolidated `logs/admin_logging/LYYYYMMDD.log` files.
-- Renamed auto-generated configuration file from `cfg/sourcemod/admin_logging.cfg` to `cfg/sourcemod/sm-admin-logging.cfg`.
-- Replaced per-action `LogToFileEx` calls with a persistent `File` handle flushed every 5 seconds via `Timer_FlushAdminLog` (with automatic `LogToFileEx` fallback).
-- Added two-tier plugin tag caching (`g_hLastPluginSource` fast-path and `g_smPluginNames` `StringMap`) with automatic eviction in `OnNotifyPluginUnloaded`.
-- Cached all ConVar values via `AddChangeHook` and reused cached client names to avoid redundant native calls.
-- Optimized hot-path string operations using a fixed `24`-byte timestamp offset in `WriteLogLine`, O(1) character checks in `CacheClientAuth`, and in-place `STEAM_0:` / `STEAM_1:` universe digit swapping in `MessageHasClientAuth`.
-- Changed `sm_al_version` CVar flags from `FCVAR_SPONLY | FCVAR_REPLICATED` to `FCVAR_NOTIFY | FCVAR_DONTRECORD`.
-- Added `Burlindw` to plugin authors.
+- **Unified Daily Logs:** Replaced separate per-admin `logs/admin_<STEAMID3>.log` files with consolidated `logs/admin_logging/LYYYYMMDD.log` files.
+- **Updated Configuration Filename:** Renamed the auto-generated config file from `cfg/sourcemod/admin_logging.cfg` to `cfg/sourcemod/sm-admin-logging.cfg`.
+- **Buffered File Writing:** Replaced opening and closing the log file on every action with a persistent file handle flushed every 5 seconds to reduce disk overhead.
+- **Faster Setting & Name Lookups:** Cached ConVar settings, plugin filenames, and player names in memory to minimize repeated engine lookups during gameplay.
+- **Version ConVar Flags:** Updated `sm_al_version` to use `FCVAR_NOTIFY | FCVAR_DONTRECORD` so it appears in server queries without being saved into config files.
+- **Author Credits:** Added `Burlindw` to the plugin authors list.
 
 ### Security
 
-- Sanitized `\n`, `\r`, and `\x1b` control characters in `WriteLogLine` to prevent log injection and spoofing via player names or command reasons.
-- Confined `sm_al_log_dir` strictly under `addons/sourcemod/logs/` and blocked `..` path traversal, Windows-illegal folder characters (`:`, `*`, `?`, `"`, `<`, `>`, `|`), and segment array overflow.
-- Updated `CacheClientAuth` to prefer Steam-validated IDs (`validate = true`) over unvalidated IDs and upgrade early unvalidated IDs upon `OnClientPutInServer`.
-- Configured `UpdateMinFlags` to fail closed to `ADMFLAG_ROOT` (`z`) if non-empty input contains no valid admin flag letters.
+- **Log Injection Prevention:** Stripped newline, carriage return, and escape control characters from player names and command arguments so crafted names cannot forge fake log lines.
+- **Directory Traversal Protection:** Locked `sm_al_log_dir` strictly inside `addons/sourcemod/logs/` and blocked `..` parent traversal and invalid folder characters.
+- **Verified SteamID Priority:** Prioritized Steam-validated IDs over unverified ticket IDs and upgraded cached IDs once a player finishes entering the server.
+- **Fail-Closed Flag Validation:** Configured `sm_al_min_flags` to require root (`z`) access if an invalid flag letter is entered so typos never silently disable logging.
 
 ### Fixed
 
-- Expanded name (`128` bytes), prefix (`160` bytes), and line (`2048` bytes) buffers to prevent truncating long Team Fortress 2 UTF-8 player names and multi-target commands.
-- Preserved cached target names and SteamIDs across disconnect until slot reuse (`OnClientConnected`) so target metadata persists on kick and ban logs.
-- Prevented caching empty or `"unconnected"` placeholder names prior to TF2 `userinfo` replication, refreshing names in `OnClientPutInServer` and `player_changename`.
-- Protected the active daily log file (`g_sAdminLogPath`) and validated strict 13-character `LYYYYMMDD.log` filenames during retention cleanup so other SourceMod log files are never touched.
-- Added fallback to `Plugin_Continue` in `OnLogAction` when custom file writing fails so audit entries are never silently dropped.
-- Added late-load SteamID and name caching in `OnPluginStart` for already-connected players.
+- **Larger Text Buffers:** Expanded name (`128` bytes) and log line (`2048` bytes) buffers so long UTF-8 player names and multi-target commands are not cut off.
+- **Kick & Ban Target Attribution:** Preserved cached target names and SteamIDs across disconnects until the slot is reused so kick and ban logs retain full target details.
+- **Accurate Player Name Caching:** Prevented caching blank or `"unconnected"` placeholder names before a player finishes loading, updating names on spawn and name changes.
+- **Safe Log Retention Sweeps:** Protected today's active log file and strictly matched 13-character `LYYYYMMDD.log` filenames during cleanup so unrelated SourceMod logs are never deleted.
+- **Main Log Fallback:** Automatically passed entries through to the standard SourceMod log if writing to the custom log file fails so audit records are never lost.
+- **Late-Load Player Caching:** Cached SteamIDs and names for already-connected players when the plugin is loaded mid-match.
 
 ## v1.1.2 - 2026-09-05
 
 ### Added
 
-- A CVar for an option to duplicate plugin logging to the main log file.
-- AutoExecConfig creation.
-- Logic to dictate plugin status based on the above CVar.
+- **Main Log Mirroring Option:** Added a ConVar to optionally duplicate admin log entries to the standard SourceMod log.
+- **Automatic Config Generation:** Added `AutoExecConfig` support so the plugin generates its configuration file automatically.
 
 ### Changed
 
-- Changed SteamID from version 2 to version 3 in the logs.
+- **SteamID3 Format:** Updated logged player identifiers from SteamID2 to SteamID3 format.
 
 ### Fixed
 
-- Formatting.
-- A logic inefficiency for checking the connection status of a client.
+- **Code Formatting & Connection Checks:** Cleaned up code formatting and streamlined client connection status checks.
 
 ## v1.1.1 - 2026-01-29
 
 ### Changed
 
-- File name to match new automation.
-
-## v1.1.1 - 2026-01-29
-
-### Changed
-
-- Formatting updates.
+- **Build Automation Naming & Formatting:** Renamed the plugin source file to match build automation standards and cleaned up formatting.
 
 ## v1.1.0 - 2019-12-15
 
 ### Changed
 
-- Updated to new declarations syntax.
+- **Modern SourcePawn Syntax:** Migrated the codebase to modern transitional SourcePawn declarations.
 
 ## v1.0.0 - 2007-09-04
 
-- Initial release.
+### Added
+
+- **Initial Release:** First public release of Admin Logging for SourceMod (written by Bailopan and released by TSCDan, requiring SourceMod r1385+ and logging per-admin `admin_STEAMID.log` files).
