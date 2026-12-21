@@ -110,9 +110,8 @@ enum struct Player
         if (this.name[0] == '\0' && IsClientConnected(this.index))
         {
             char name[MAX_NAME_LENGTH];
-            GetClientName(this.index, name, sizeof(name));
-
-            if (name[0] != '\0' && !StrEqual(name, "unconnected"))
+            /* Verify GetClientName succeeds before reading stack buffer */
+            if (GetClientName(this.index, name, sizeof(name)) && name[0] != '\0' && !StrEqual(name, "unconnected"))
             {
                 strcopy(this.name, sizeof(this.name), name);
             }
