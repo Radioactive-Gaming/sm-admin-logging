@@ -191,7 +191,8 @@ fetch_rg_include() {
         return 0
     fi
 
-    local url="${RG_RAW_BASE}/addons/sourcemod/scripting/include/${rel_path}"
+    /* Fetch from the standardized src/scripting/include/ root in rg-sourcemod-libraries */
+    local url="${RG_RAW_BASE}/src/scripting/include/${rel_path}"
     local dest="${RG_INC_CACHE}/${rel_path}"
     local tmp="${dest}.tmp"
 
@@ -207,8 +208,8 @@ fetch_rg_include() {
     rm -f "${tmp}"
 }
 
-fetch_rg_include "rg_inc/daily_logger.inc" "_daily_logger_included"
-fetch_rg_include "rg_inc/discord_webhook.inc" "_discord_webhook_included"
+fetch_rg_include "daily_logger.inc" "_daily_logger_included"
+fetch_rg_include "discord_webhook.inc" "_discord_webhook_included"
 
 # Fetch REST in Pawn (ripext) headers from Radioactive-Gaming/sm-ripext if not already provided locally.
 RAW_GH_SUB="raw"
