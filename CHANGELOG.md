@@ -4,26 +4,26 @@
 
 ### Added
 
-- **Discord Webhook Alerts:** Forward admin actions to Discord channels as formatted embeds (`sm_al_discord_webhook`, `sm_al_discord_color`, `sm_al_discord_ping_role`).
-- **Standardized `rg_*` Shared Libraries:** Adopted Radioactive Gaming's standardized `rg_client_cache.inc`, `rg_daily_logger.inc`, `rg_deferred_errors.inc`, `rg_discord_webhook.inc`, and `rg_utf8.inc` headers for daily log rotation (`LYYYYMMDD.log`), client SteamID64/name caching, deferred error queuing, Discord webhook delivery, and UTF-8 sanitization.
-- **Auto Build Downloads:** Updated `./scripts/build.sh` and GitHub Actions workflows to fetch SourceMod 1.12, `rg-sourcemod-libraries`, and `ripext` headers automatically when missing.
-- **SourcePawn 1.12 Linting & Doxygen:** Enforced SourcePawn 1.12 syntax, strict semicolons (`--require-semicolons -O2 -E`), complete Doxygen documentation (`WARN_AS_ERROR = YES`), and Unix `LF` endings across repository files.
+- **Discord Webhook Alerts:** Send admin actions to Discord channels as formatted embeds (`sm_al_discord_webhook`, `sm_al_discord_color`, `sm_al_discord_ping_role`).
+- **Standardized `rg_*` Shared Libraries:** Adopted Radioactive Gaming's shared `rg_client_cache.inc`, `rg_daily_logger.inc`, `rg_deferred_errors.inc`, `rg_discord_webhook.inc`, and `rg_utf8.inc` headers for daily log rotation (`LYYYYMMDD.log`), client SteamID64/name caching, deferred error queuing, Discord webhook delivery, and UTF-8 safety.
+- **Automatic Build Downloads:** Updated `./scripts/build.sh` and GitHub Actions workflows to automatically fetch SourceMod 1.12, `rg-sourcemod-libraries`, and `ripext` headers when missing.
+- **SourcePawn 1.12 Linting & Doxygen:** Enforced SourcePawn 1.12 syntax, strict semicolons (`--require-semicolons -O2 -E`), complete Doxygen documentation (`WARN_AS_ERROR = YES`), and Unix `LF` line endings across the repository.
 
 ### Changed
 
-- **Internal State Isolation:** Separated runtime webhook settings from plugin configuration state and queued internal validation warnings safely outside active log callbacks.
-- **Map-End Timer Lifecycle & Build Checks:** Added `OnMapEnd()` flush timer cleanup (`StopFlushTimer()`), prioritized local project headers, enabled full compiler optimization (`-O2`), and verified compiled `.smx` binary headers before packaging.
+- **Cleaner State Separation:** Separated live webhook settings from plugin configuration state and queued internal validation warnings safely outside active log callbacks.
+- **Map-End Timer Cleanup & Build Checks:** Added `OnMapEnd()` flush timer cleanup (`StopFlushTimer()`), prioritized local project headers, enabled full compiler optimization (`-O2`), and verified `.smx` binary headers before packaging.
 
 ### Fixed
 
-- **Self-Targeted Commands:** Running admin commands on yourself (`@me`) now includes `(Target: ...)` attribution in logs and Discord embeds.
-- **Disconnecting Player & Bot Attribution:** Actions logged while a player or bot is disconnecting now keep the target's cached name and `<SteamID64>` or `<BOT>` tag instead of `"Disconnected"` or `<UNKNOWN>`.
-- **Safe Name Lookups:** Verified player name lookups succeed before updating cached names.
+- **Self-Targeted Commands:** Running admin commands on yourself (`@me`) now keeps `(Target: ...)` attribution in both daily logs and Discord embeds.
+- **Disconnecting Player & Bot Details:** Actions logged while a player or bot is disconnecting now keep the target's cached name and `<SteamID64>` or `<BOT>` tag instead of `"Disconnected"` or `<UNKNOWN>`.
+- **Safer Name Lookups:** Verified player name lookups succeed before updating cached names.
 - **Build & Linter Fixes:** Fixed `.smx` magic header checks and multi-line block tracking in the SourcePawn linter.
 
 ### Security
 
-- **Discord Webhook Origin Pinning & Mention Guards:** Pinned `sm_al_discord_webhook` strictly to official `https://discord.com` webhook endpoints (`CWE-918` SSRF prevention), validated 17–20 digit Snowflake IDs for `sm_al_discord_ping_role`, escaped Markdown characters in embeds, and locked down mentions so only the configured role can be pinged.
+- **Discord Webhook Origin Pinning & Mention Lockdown:** Restricted `sm_al_discord_webhook` strictly to official `https://discord.com` webhook URLs (`CWE-918` SSRF protection), validated 17–20 digit Snowflake IDs for `sm_al_discord_ping_role`, escaped Markdown characters in embeds, and locked down mentions so only the configured role can be pinged.
 - **Unicode Log-Injection & Recursion Guards:** Neutralized Unicode C1 controls (`U+0080`–`U+009F`), line/paragraph separators (`U+2028`–`U+2029`), and Bidi overrides/isolates (`U+202A`–`U+202E`, `U+2066`–`U+2069`), marked `sm_al_discord_webhook` as `FCVAR_PROTECTED`, and suppressed deeply nested recursive `LogAction()` calls (`Plugin_Handled`) with deferred error reporting.
 
 ## v2.0.1 - 2026-12-09
