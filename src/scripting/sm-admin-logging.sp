@@ -1053,17 +1053,10 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
 
         char rawClientName[MAX_NAME_LENGTH];
 
-        if (clientConnected)
+        /* Check GetClientName return value to prevent reading uninitialized stack data */
+        if (clientConnected && GetClientName(client, rawClientName, sizeof(rawClientName)) && rawClientName[0] != '\0' && !StrEqual(rawClientName, "unconnected"))
         {
-            GetClientName(client, rawClientName, sizeof(rawClientName));
-            if (rawClientName[0] != '\0' && !StrEqual(rawClientName, "unconnected"))
-            {
-                strcopy(g_Player[client].name, sizeof(g_Player[client].name), rawClientName);
-            }
-            else if (g_Player[client].name[0] != '\0')
-            {
-                strcopy(rawClientName, sizeof(rawClientName), g_Player[client].name);
-            }
+            strcopy(g_Player[client].name, sizeof(g_Player[client].name), rawClientName);
         }
         else if (g_Player[client].name[0] != '\0')
         {
