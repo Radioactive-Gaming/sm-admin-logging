@@ -119,7 +119,7 @@ jobs:
             fi
             "${SPCOMP}" "${sp_file}" "${INC_ARGS[@]}" -E -o"${out_smx}"
 
-            if [ ! -s "${out_smx}" ] || [ "$(od -An -tx1 -N4 "${out_smx}" | tr -d ' \n')" != "53504646" ]; then
+            if [ ! -s "${out_smx}" ] || [ "$(od -An -tx1 -N4 "${out_smx}" | tr -d ' \n')" != "46465053" ]; then
               echo "Error: Invalid or empty SMX binary ${out_smx}." >&2
               exit 1
             fi

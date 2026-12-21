@@ -188,8 +188,8 @@ for sp_file in "${SP_FILES[@]}"; do
     fi
 
     magic_hex="$(od -An -tx1 -N4 "${out_smx}" | tr -d ' \n')"
-    if [ "${magic_hex}" != "53504646" ]; then
-        echo "Error: Invalid SMX header (${magic_hex}) in ${out_smx}; expected 53504646 (SPFF)." >&2
+    if [ "${magic_hex}" != "46465053" ]; then
+        echo "Error: Invalid SMX header (${magic_hex}) in ${out_smx}; expected 46465053 (little-endian SPFF)." >&2
         exit 1
     fi
 done
