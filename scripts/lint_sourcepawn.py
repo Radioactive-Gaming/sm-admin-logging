@@ -108,7 +108,7 @@ def collect_globals(clean_source: str) -> set[str]:
         stripped = line.strip()
         if depth == 0 and stripped and not stripped.startswith("#"):
             if "(" not in stripped and not stripped.startswith(
-                ("enum ", "methodmap ", "typedef ", "typeset ", "struct ")):
+                    ("enum ", "methodmap ", "typedef ", "typeset ", "struct ")):
                 match = re.match(
                     r"^(?:static\s+|const\s+|stock\s+|public\s+)*[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)",
                     stripped)

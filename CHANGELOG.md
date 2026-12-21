@@ -83,7 +83,7 @@
 
 ### Changed
 
-- **Modern SourcePawn Syntax:** Migrated the codebase to modern transitional SourcePawn declarations.
+**Modern SourcePawn Syntax:** Migrated the codebase to modern transitional SourcePawn declarations (contributed by Foxhound27).
 
 ## v1.0.0 - 2007-09-04
 
