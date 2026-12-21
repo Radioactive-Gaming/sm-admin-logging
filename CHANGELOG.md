@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.0.1] 2026-12-09
+
+### Changed
+
+- Consolidated plugin globals into encapsulated `Player`, `Logger`, and `PluginState` `enum struct` types with explicit state ownership and cleanup.
+- Updated `AutoExecConfig` target to `cfg/sourcemod/plugin.sm-admin-logging.cfg` to match SourceMod plugin configuration naming conventions.
+- Standardized canonical `[Name <SteamID64>]` and `(Target: Name <SteamID64>)` attribution formatting with single-pass delimiter and control-character sanitization.
+
+### Security
+
+- Added bounded `OnLogAction` re-entrancy protection (`MAX_LOG_ACTION_DEPTH`) and deferred error queueing (`ReportLogErrorSafe` / `FlushDeferredErrors`) to prevent recursive `LogError()` loops.
+- Added multi-byte UTF-8 boundary preservation (`TrimIncompleteUtf8`) on buffer truncation and mid-line timestamp neutralization in `WriteLogLine`.
+- Added Windows reserved device name checks (`IsWindowsReservedName`), root `logs/` directory protection (`IsProtectedRootLogsDir`), and prior log directory retention tracking (`prevLogDirs`).
+
+### Fixed
+
+- Added rate-limited file open/write retry backoff and automatic fallback to the main SourceMod log when custom log writes fail.
+
 ## [2.0.0] 2026-12-08
 
 ### Added
