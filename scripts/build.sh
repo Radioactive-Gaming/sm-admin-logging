@@ -88,6 +88,20 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Helper using curl or wget so the script works on minimal Debian 13.8 environments without extra dependencies.
+fetch_url() {
+    local url="$1"
+    local dest="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "${url}" -o "${dest}"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "${dest}" "${url}"
+    else
+        echo "Error: Neither curl nor wget is available to download required build dependencies." >&2
+        return 1
+    fi
+}
+
 # Resolve spcomp64 path from CLI argument, SPCOMP64 env var, PATH, or /opt/sourcemod default.
 # Explicit overrides (--spcomp64 or SPCOMP64) always take precedence over auto-downloading.
 SPCOMP="${CLI_SPCOMP:-${SPCOMP64:-$(command -v spcomp64 || true)}}"
@@ -99,20 +113,6 @@ fi
 if [ -z "${SPCOMP}" ]; then
     SM_CACHE_DIR="${REPO_ROOT}/.sm-cache/sourcemod-1.12"
     mkdir -p "${SM_CACHE_DIR}"
-
-    # Helper using curl or wget so the script works on minimal Debian 13.8 environments without extra dependencies.
-    fetch_url() {
-        local url="$1"
-        local dest="$2"
-        if command -v curl >/dev/null 2>&1; then
-            curl -fsSL "${url}" -o "${dest}"
-        elif command -v wget >/dev/null 2>&1; then
-            wget -qO "${dest}" "${url}"
-        else
-            echo "Error: Neither curl nor wget is available to download SourceMod 1.12." >&2
-            return 1
-        fi
-    }
 
     echo "==> spcomp64 not found locally; resolving latest SourceMod 1.12 Linux release..."
     # Query GitHub's latest release redirect URL for alliedmodders/sourcemod to extract the 1.12.0.XXXX tag.
@@ -180,6 +180,28 @@ if [ ! -d "${SM_INC}" ]; then
 fi
 
 LOCAL_INC="src/scripting/include"
+RG_INC_CACHE="${REPO_ROOT}/.sm-cache/include"
+RG_DAILY_LOGGER_REL="rg_inc/daily_logger.inc"
+
+# Fetch the latest rg_inc/daily_logger.inc from Radioactive-Gaming/rg-sourcemod-libraries if not provided locally.
+if [ ! -f "${LOCAL_INC}/${RG_DAILY_LOGGER_REL}" ] && [ ! -f "${SM_INC}/${RG_DAILY_LOGGER_REL}" ]; then
+    RG_RAW_BASE="https://raw.githubusercontent.com/Radioactive-Gaming/rg-sourcemod-libraries/refs/heads/main"
+    RG_DAILY_LOGGER_URL="${RG_RAW_BASE}/addons/sourcemod/scripting/include/${RG_DAILY_LOGGER_REL}"
+    RG_DAILY_LOGGER_DEST="${RG_INC_CACHE}/${RG_DAILY_LOGGER_REL}"
+    RG_DAILY_LOGGER_TMP="${RG_DAILY_LOGGER_DEST}.tmp"
+
+    echo "==> Fetching latest ${RG_DAILY_LOGGER_REL} from Radioactive-Gaming/rg-sourcemod-libraries..."
+    mkdir -p "$(dirname "${RG_DAILY_LOGGER_DEST}")"
+    fetch_url "${RG_DAILY_LOGGER_URL}" "${RG_DAILY_LOGGER_TMP}"
+    if ! grep -q '#define[[:space:]]\+_daily_logger_included' "${RG_DAILY_LOGGER_TMP}"; then
+        rm -f "${RG_DAILY_LOGGER_TMP}"
+        echo "Error: Downloaded ${RG_DAILY_LOGGER_REL} failed header validation." >&2
+        exit 1
+    fi
+    tr -d '\r' < "${RG_DAILY_LOGGER_TMP}" > "${RG_DAILY_LOGGER_DEST}"
+    rm -f "${RG_DAILY_LOGGER_TMP}"
+fi
+
 BUILD_DIR="build"
 PKG_DIR="${BUILD_DIR}/package"
 REL_DIR="${BUILD_DIR}/release"
@@ -242,6 +264,9 @@ echo "==> Compiling SourcePawn 1.12 plugins with ${SPCOMP}..."
 INC_ARGS=("-i${SM_INC}")
 if [ -d "${LOCAL_INC}" ]; then
     INC_ARGS+=("-i${LOCAL_INC}")
+fi
+if [ -d "${RG_INC_CACHE}" ]; then
+    INC_ARGS+=("-i${RG_INC_CACHE}")
 fi
 
 mapfile -d '' SP_FILES < <(find src/scripting -type f -name '*.sp' -print0)
