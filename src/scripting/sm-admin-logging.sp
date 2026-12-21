@@ -103,12 +103,14 @@ enum struct Player
      */
     bool CacheClientAuth()
     {
-        if (IsFakeClient(this.index))
+        /* Guard IsFakeClient with IsClientConnected so rapid disconnect transitions
+         * cannot throw a native exception and abort audit log recording. */
+        if (!IsClientConnected(this.index) || IsFakeClient(this.index))
         {
             return false;
         }
 
-        if (this.name[0] == '\0' && IsClientConnected(this.index))
+        if (this.name[0] == '\0')
         {
             char name[MAX_NAME_LENGTH];
             /* Verify GetClientName succeeds before reading stack buffer */
@@ -560,10 +562,9 @@ public void OnPluginStart()
     g_Runtime.deferredErrors     = new ArrayList(ByteCountToCells(MAX_DEFERRED_ERROR_LEN));
     g_PluginState.ignoredPlugins = new StringMap();
 
-    g_cvDiscordWebhook.GetString(g_Runtime.discordWebhook, sizeof(g_Runtime.discordWebhook));
-    TrimString(g_Runtime.discordWebhook);
-    g_cvDiscordPingRole.GetString(g_Runtime.discordPingRole, sizeof(g_Runtime.discordPingRole));
-    TrimString(g_Runtime.discordPingRole);
+    /* Validate Discord webhook URL (HTTPS) and ping role ID (numeric Snowflake) on startup */
+    UpdateDiscordWebhook(g_cvDiscordWebhook);
+    UpdateDiscordPingRole(g_cvDiscordPingRole);
 
     /* Pass g_Runtime.deferredErrors explicitly and flush immediately during startup */
     g_PluginState.UpdateIgnoredPlugins(g_cvIgnorePlugins, g_Runtime.deferredErrors);
@@ -864,8 +865,9 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     }
     else if (convar == g_cvDiscordWebhook)
     {
-        convar.GetString(g_Runtime.discordWebhook, sizeof(g_Runtime.discordWebhook));
-        TrimString(g_Runtime.discordWebhook);
+        /* Validate HTTPS scheme immediately on live ConVar update */
+        UpdateDiscordWebhook(g_cvDiscordWebhook);
+        FlushDeferredErrors();
     }
     else if (convar == g_cvDiscordColor)
     {
@@ -873,8 +875,9 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     }
     else if (convar == g_cvDiscordPingRole)
     {
-        convar.GetString(g_Runtime.discordPingRole, sizeof(g_Runtime.discordPingRole));
-        TrimString(g_Runtime.discordPingRole);
+        /* Validate numeric Discord Snowflake ID immediately on live ConVar update */
+        UpdateDiscordPingRole(g_cvDiscordPingRole);
+        FlushDeferredErrors();
     }
 }
 
@@ -1006,11 +1009,35 @@ void SanitizeLogField(const char[] src, char[] dest, int maxlen)
     /* Using hex char literals + range guard for UTF-8 safety */
     for (int i = 0; dest[i] != '\0'; i++)
     {
-        char ch = dest[i];
+        int byteVal = view_as<int>(dest[i]) & 0xFF;
 
-        if ((ch > '\0' && ch < '\x20') || ch == '\x7F')
+        if ((byteVal > 0x00 && byteVal < 0x20) || byteVal == 0x7F)
         {
             dest[i] = ' ';
+        }
+        /* Neutralize UTF-8 C1 control characters (U+0080..U+009F, e.g. NEL U+0085) */
+        else if (byteVal == 0xC2 && dest[i + 1] != '\0')
+        {
+            int nextByte = view_as<int>(dest[i + 1]) & 0xFF;
+            if (nextByte >= 0x80 && nextByte <= 0x9F)
+            {
+                dest[i] = ' ';
+                dest[i + 1] = ' ';
+                i++;
+            }
+        }
+        /* Neutralize UTF-8 Line Separator (U+2028) and Paragraph Separator (U+2029) */
+        else if (byteVal == 0xE2 && dest[i + 1] != '\0' && dest[i + 2] != '\0')
+        {
+            int b2 = view_as<int>(dest[i + 1]) & 0xFF;
+            int b3 = view_as<int>(dest[i + 2]) & 0xFF;
+            if (b2 == 0x80 && (b3 == 0xA8 || b3 == 0xA9))
+            {
+                dest[i] = ' ';
+                dest[i + 1] = ' ';
+                dest[i + 2] = ' ';
+                i += 2;
+            }
         }
         else
         {
@@ -1239,6 +1266,62 @@ void SendAdminLogDiscordWebhook(
 }
 
 /**
+ * Validates and caches sm_al_discord_webhook, requiring an HTTPS URL without
+ * control or whitespace characters.
+ *
+ * @param cvWebhook Handle to the sm_al_discord_webhook ConVar.
+ */
+void UpdateDiscordWebhook(ConVar cvWebhook)
+{
+    char rawUrl[DISCORD_MAX_URL_LENGTH];
+    cvWebhook.GetString(rawUrl, sizeof(rawUrl));
+    TrimString(rawUrl);
+
+    if (rawUrl[0] == '\0')
+    {
+        g_Runtime.discordWebhook[0] = '\0';
+        return;
+    }
+
+    if (!Discord_IsValidWebhookUrl(rawUrl))
+    {
+        g_Runtime.discordWebhook[0] = '\0';
+        ReportLogErrorSafe("Invalid Discord webhook URL in sm_al_discord_webhook (must start with https://); disabling webhook notifications.");
+        return;
+    }
+
+    strcopy(g_Runtime.discordWebhook, sizeof(g_Runtime.discordWebhook), rawUrl);
+}
+
+/**
+ * Validates and caches sm_al_discord_ping_role, ensuring only a well-formed
+ * numeric Discord Snowflake ID (17 to 20 ASCII digits) is accepted.
+ *
+ * @param cvPingRole Handle to the sm_al_discord_ping_role ConVar.
+ */
+void UpdateDiscordPingRole(ConVar cvPingRole)
+{
+    char rawRole[32];
+    cvPingRole.GetString(rawRole, sizeof(rawRole));
+    TrimString(rawRole);
+
+    if (rawRole[0] == '\0')
+    {
+        g_Runtime.discordPingRole[0] = '\0';
+        return;
+    }
+
+    if (!Discord_IsValidSnowflake(rawRole))
+    {
+        g_Runtime.discordPingRole[0] = '\0';
+        ReportLogErrorSafe("Invalid Discord Role ID '%s' in sm_al_discord_ping_role (must be 17-20 digits); disabling role pings.");
+        return;
+    }
+
+    strcopy(g_Runtime.discordPingRole, sizeof(g_Runtime.discordPingRole), rawRole);
+}
+
+/**
  * HTTP completion callback for Discord webhook notifications.
  * Logs non-2xx HTTP status codes safely via ReportLogErrorSafe.
  *
@@ -1347,7 +1430,10 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
 {
     if (g_Runtime.logActionDepth >= MAX_LOG_ACTION_DEPTH)
     {
-        return Plugin_Continue;
+        /* Suppress deeply nested recursive calls rather than letting them bypass
+         * admin audit logging via Plugin_Continue. */
+        ReportLogErrorSafe("Exceeded MAX_LOG_ACTION_DEPTH (%d); suppressing recursive LogAction call.", MAX_LOG_ACTION_DEPTH);
+        return Plugin_Handled;
     }
 
     g_Runtime.logActionDepth++;
