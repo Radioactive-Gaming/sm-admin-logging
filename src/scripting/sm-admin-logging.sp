@@ -1193,7 +1193,8 @@ void SendAdminLogDiscordWebhook(
  */
 public void OnAdminLogWebhookComplete(HTTPResponse response, any value)
 {
-    // HTTPResponse is a non-nullable methodmap in ripext; check its underlying Handle against INVALID_HANDLE.
+    /* HTTPResponse is a non-nullable methodmap in ripext; check its underlying
+     * Handle against INVALID_HANDLE to guard against failed requests. */
     if (view_as<Handle>(response) == INVALID_HANDLE)
     {
         ReportLogErrorSafe("Discord webhook request failed: invalid HTTPResponse handle.");
