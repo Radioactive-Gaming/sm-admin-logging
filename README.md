@@ -11,6 +11,7 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 * **Configurable Filtering & Plugin Exclusions:** Filter logged actions by admin flag letters (`sm_al_min_flags`), toggle console/RCON logging (`sm_al_log_console`), and exclude noisy utility plugins (`sm_al_ignore_plugins`).
 * **Automated & On-Demand Log Rotation:** Automatically deletes expired `LYYYYMMDD.log` files on server boot, config reload, and midnight rollover (`sm_al_max_days`), with root commands (`sm_al_flush`, `sm_al_clean`) for manual flushing and cleanup.
 * **High-Performance Buffered I/O:** Keeps a single persistent `File` handle open and flushes buffered writes every 5 seconds to minimize disk overhead.
+* **Real-Time Discord Webhook Alerts:** Optionally sends formatted Discord embeds for logged admin actions (`sm_al_discord_webhook`) with customizable accent colors (`sm_al_discord_color`), optional role pings (`sm_al_discord_ping_role`), Markdown escaping, and mention lockdown.
 * **Defense-in-Depth Hardening:** Strips control characters (`\n`, `\r`, `\x1b`) to prevent log injection, confines custom directories strictly under `addons/sourcemod/logs/`, prefers Steam-validated IDs, and falls back to the main SourceMod log if custom file writing fails.
 
 ---
@@ -19,6 +20,7 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 * **Game:** Team Fortress 2 (or compatible Source engine game)
 * **Server OS:** Debian 13.8 (64-bit) or compatible 64-bit Linux dedicated server host
 * **SourceMod:** 1.12 or newer (64-bit compliant)
+* **Extensions:** `ripext` (REST in Pawn, optional — required only when `sm_al_discord_webhook` is configured)
 
 ---
 
@@ -36,7 +38,7 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 
 | ConVar | Default | Range / Values | Description |
 | :--- | :--- | :--- | :--- |
-| `sm_al_version` | `2.0.1` | Read-only | Displays the running version of Admin Logging. |
+| `sm_al_version` | `2.1.0` | Read-only | Displays the running version of Admin Logging. |
 | `sm_al_keep_main_log` | `0` | `0` or `1` | Whether to also write admin actions to the standard SourceMod log (`1` = Yes, `0` = No). |
 | `sm_al_max_days` | `30` | `0` – `365` | Delete `LYYYYMMDD.log` files older than this many days on boot and midnight rollover (`0` = Disable). |
 | `sm_al_log_console` | `1` | `0` or `1` | Whether to log console and RCON admin actions (`1` = Yes, `0` = No). |
@@ -44,6 +46,9 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 | `sm_al_log_dir` | `logs/admin_logging` | Path under `logs/` | Directory relative to `addons/sourcemod/` where daily admin logs are stored. Must remain inside `logs/`. |
 | `sm_al_min_flags` | `""` | Admin flag letters | Minimum admin flag letters required to log a player's actions (e.g., `"b"` or `"bc"`). Leave empty (`""`) to log any player with an admin entry or any flag. |
 | `sm_al_ignore_plugins` | `""` | Comma-separated filenames | Comma-separated list of plugin filenames to exclude from admin logging (e.g., `"afk_manager.smx,mapchooser.smx"`). |
+| `sm_al_discord_webhook` | `""` | Discord webhook URL | Protected Discord webhook URL for real-time embed alerts (`""` = Disabled). |
+| `sm_al_discord_color` | `"15158332"` | Decimal integer (`0` – `16777215`) | Decimal RGB color code used on Discord webhook embeds (default `15158332` / `#E74C3C`). |
+| `sm_al_discord_ping_role` | `""` | Numeric Discord role ID | Optional numeric Discord role ID to mention on webhook alerts (restricted via `allowed_mentions`). |
 
 ---
 
@@ -70,19 +75,19 @@ L 12/07/2026 - 23:18:45: [basecommands.smx] [CONSOLE] "Console<0><Console><Conso
 ---
 
 ## Compiling from Source
-1. Ensure SourceMod 1.12+ (`spcomp64` and its `include/` directory) is available on your build host.
-2. Run the automated GNU/Linux build and verification script from the repository root (optionally pass `--spcomp64` if
-   `spcomp64` is not in `PATH`):
+1. Run the automated GNU/Linux build and verification script from the repository root (automatically fetches SourceMod
+   1.12, `rg-sourcemod-libraries`, and `ripext` includes if not already installed, or pass `--spcomp64` to use a local
+   compiler):
    ```bash
    ./scripts/build.sh --spcomp64 /path/to/sourcemod/scripting/spcomp64
    ```
-3. Or run individual verification steps manually:
+2. Or run individual verification steps manually:
    ```bash
    # Audit SourcePawn 1.12 syntax, Doxygen docblocks, and anti-patterns (Python 3.13+)
    python3 scripts/lint_sourcepawn.py src/scripting
 
    # Compile with 64-bit SourcePawn compiler (warnings treated as errors)
-   /path/to/sourcemod/scripting/spcomp64 src/scripting/sm-admin-logging.sp -i/path/to/sourcemod/scripting/include -E -o sm-admin-logging.smx
+   /path/to/sourcemod/scripting/spcomp64 src/scripting/sm-admin-logging.sp -isrc/scripting/include -i/path/to/sourcemod/scripting/include --require-semicolons -O2 -E -o sm-admin-logging.smx
 
    # (Optional) Generate and verify Doxygen HTML documentation into build/docs/html/
    doxygen Doxyfile
@@ -105,11 +110,12 @@ L 12/07/2026 - 23:18:45: [basecommands.smx] [CONSOLE] "Console<0><Console><Conso
 
 | Test Case | Steps | Expected Result |
 | :--- | :--- | :--- |
-| **Player Attribution** | Execute `sm_slap @me` in-game as an admin. | Entry writes as:<br>`L MM/DD/YYYY - HH:MM:SS: [basecommands.smx] [PlayerName <SteamID64>] ...` |
+| **Player Attribution** | Execute `sm_slap @me` in-game as an admin. | Entry writes as:<br>`L MM/DD/YYYY - HH:MM:SS: [basecommands.smx] [PlayerName <SteamID64>] ... (Target: PlayerName <SteamID64>)` |
 | **Console / RCON Logging** | Execute `sm_kick bot` via server console with `sm_al_log_console 1`, then repeat with `sm_al_log_console 0`. | Logged with `[CONSOLE]` when set to `1`; ignored when set to `0`. |
 | **Main Log Mirroring** | Test an admin command with `sm_al_keep_main_log 0`, then `1`. | `0` suppresses duplicate lines in `addons/sourcemod/logs/L*.log`; `1` writes to both logs. |
 | **Plugin Exclusion** | Set `sm_al_ignore_plugins "basecommands, custom/myplugin.smx"` (testing with and without `.smx`) and trigger actions from those plugins. | Excluded plugins bypass the consolidated admin log and pass through to the main SourceMod log. |
 | **Map Start Marker** | Change map with `sm_al_log_map_changes 1`, then `0`. | `Map started: <mapname>` is logged under `[CONSOLE]` only when enabled (`1`). |
+| **Discord Webhook Alerts** | Configure a valid `sm_al_discord_webhook` URL and optional `sm_al_discord_ping_role`, then execute an admin command. | A formatted Discord embed posts asynchronously with escaped Markdown fields and pings only the configured role ID. |
 
 ### 3. Log Injection & UTF-8 Edge Cases
 
