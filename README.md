@@ -20,7 +20,7 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 * **Game:** Team Fortress 2 (or compatible Source engine game)
 * **Server OS:** Debian 13.8 (64-bit) or compatible 64-bit Linux dedicated server host
 * **SourceMod:** 1.12 or newer (64-bit compliant)
-* **Shared Libraries (Build-Time):** [rg-sourcemod-libraries](https://github.com) (`rg_client_cache.inc`, `rg_daily_logger.inc`, `rg_deferred_errors.inc`, `rg_discord_webhook.inc`, `rg_utf8.inc`)
+* **Shared Libraries (Build-Time):** [rg-sourcemod-libraries](https://github.com/Radioactive-Gaming/rg-sourcemod-libraries) (`rg_client_cache.inc`, `rg_daily_logger.inc`, `rg_deferred_errors.inc`, `rg_discord_webhook.inc`, `rg_utf8.inc`)
 * **Extensions:** `ripext` (REST in Pawn, optional — required only when `sm_al_discord_webhook` is configured)
 
 ---
