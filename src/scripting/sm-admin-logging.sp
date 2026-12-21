@@ -1216,6 +1216,13 @@ public Action OnLogAction(Handle source, Identity ident, int client, int target,
 
 /**
  * Internal handler for OnLogAction wrapped by a bounded recursion guard.
+ *
+ * @param source    Handle of the plugin or extension triggering the action.
+ * @param ident     Source identity type.
+ * @param client    Client index executing the action (0 for console/RCON).
+ * @param target    Target client index (0 if none).
+ * @param message   Formatted action description.
+ * @return          Plugin_Handled to suppress main log output, or Plugin_Continue.
  */
 Action HandleLogAction(Handle source, Identity ident, int client, int target, const char[] message)
 {
