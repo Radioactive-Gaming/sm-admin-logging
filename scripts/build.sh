@@ -115,35 +115,35 @@ if [ -z "${SPCOMP}" ]; then
     mkdir -p "${SM_CACHE_DIR}"
 
     echo "==> spcomp64 not found locally; resolving latest SourceMod 1.12 Linux release..."
-    # Query GitHub's latest release redirect URL for alliedmodders/sourcemod to extract the 1.12.0.XXXX tag.
-    SM_GH_BASE="https://github.com/alliedmodders/sourcemod/releases"
-    SM_DROP_BASE="https://alliedmods.net"
-    LATEST_TAG=""
-    if command -v curl >/dev/null 2>&1; then
-        LATEST_EFFECTIVE_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "${SM_GH_BASE}/latest" || true)"
-        LATEST_TAG="$(printf '%s\n' "${LATEST_EFFECTIVE_URL}" | sed -nE 's#.*/tag/(1\.12\.[0-9]+\.[0-9]+)$#\1#p')"
+    GH_HOST="github.com"
+    AM_HOST="www.alliedmods.net"
+    SM_GH_BASE="https://${GH_HOST}/alliedmodders/sourcemod/releases"
+    SM_DROP_BASE="https://${AM_HOST}/smdrop/1.12"
+    SM_ARCHIVE=""
+
+    # Query AlliedModders' official 1.12 drop pointer first so 1.13+ releases are never selected.
+    SM_POINTER_FILE="${SM_CACHE_DIR}/sourcemod-latest-linux"
+    if fetch_url "${SM_DROP_BASE}/sourcemod-latest-linux" "${SM_POINTER_FILE}" 2>/dev/null; then
+        SM_ARCHIVE="$(tr -d '[:space:]' < "${SM_POINTER_FILE}")"
     fi
 
-    # Construct the official GitHub release asset URL when a 1.12 tag is resolved, or fall back to AlliedModders' official 1.12 drop pointer.
-    if [ -n "${LATEST_TAG}" ]; then
-        SM_BUILD_NUM="${LATEST_TAG##*.}"
-        SM_ARCHIVE="sourcemod-1.12.0-git${SM_BUILD_NUM}-linux.tar.gz"
-        SM_URL="${SM_GH_BASE}/download/${LATEST_TAG}/${SM_ARCHIVE}"
+    # Fallback to GitHub Releases API for alliedmodders/sourcemod filtered to 1.12.0.XXXX tags.
+    if ! printf '%s\n' "${SM_ARCHIVE}" | grep -Eq '^sourcemod-1\.12\.[0-9]+-git[0-9]+-linux\.tar\.gz$'; then
+        SM_RELEASES_JSON="${SM_CACHE_DIR}/releases.json"
+        fetch_url "https://api.${GH_HOST}/repos/alliedmodders/sourcemod/releases?per_page=30" "${SM_RELEASES_JSON}"
+        SM_ARCHIVE="$(grep -oE 'sourcemod-1\.12\.[0-9]+-git[0-9]+-linux\.tar\.gz' "${SM_RELEASES_JSON}" | head -n 1 || true)"
+    fi
+
+    if ! printf '%s\n' "${SM_ARCHIVE}" | grep -Eq '^sourcemod-1\.12\.[0-9]+-git[0-9]+-linux\.tar\.gz$'; then
+        echo "Error: Failed to resolve valid SourceMod 1.12 Linux archive name." >&2
+        exit 1
+    fi
+
+    SM_BUILD_NUM="$(printf '%s\n' "${SM_ARCHIVE}" | sed -nE 's/^sourcemod-1\.12\.[0-9]+-git([0-9]+)-linux\.tar\.gz$/\1/p')"
+    if [ -n "${SM_BUILD_NUM}" ]; then
+        SM_URL="${SM_GH_BASE}/download/1.12.0.${SM_BUILD_NUM}/${SM_ARCHIVE}"
     else
-        SM_POINTER_FILE="${SM_CACHE_DIR}/sourcemod-latest-linux"
-        fetch_url "${SM_DROP_BASE}/sourcemod-latest-linux" "${SM_POINTER_FILE}"
-        SM_ARCHIVE="$(tr -d '[:space:]' < "${SM_POINTER_FILE}")"
-        # Reject HTML or malformed responses before constructing download URLs.
-        if ! printf '%s\n' "${SM_ARCHIVE}" | grep -Eq '^sourcemod-1\.12\.[0-9]+-git[0-9]+-linux\.tar\.gz$'; then
-            echo "Error: Failed to resolve valid SourceMod 1.12 Linux archive name." >&2
-            exit 1
-        fi
-        SM_BUILD_NUM="$(printf '%s\n' "${SM_ARCHIVE}" | sed -nE 's/^sourcemod-1\.12\.[0-9]+-git([0-9]+)-linux\.tar\.gz$/\1/p')"
-        if [ -n "${SM_BUILD_NUM}" ]; then
-            SM_URL="${SM_GH_BASE}/download/1.12.0.${SM_BUILD_NUM}/${SM_ARCHIVE}"
-        else
-            SM_URL="${SM_DROP_BASE}/${SM_ARCHIVE}"
-        fi
+        SM_URL="${SM_DROP_BASE}/${SM_ARCHIVE}"
     fi
 
     # Download and extract the SourceMod 1.12 archive into .sm-cache/sourcemod-1.12 if not already cached.
@@ -181,13 +181,22 @@ fi
 
 LOCAL_INC="src/scripting/include"
 RG_INC_CACHE="${REPO_ROOT}/.sm-cache/include"
-RG_RAW_BASE="https://raw.githubusercontent.com/Radioactive-Gaming/rg-sourcemod-libraries/refs/heads/main"
+RG_SIBLING_INC="${REPO_ROOT}/../rg-sourcemod-libraries/src/scripting/include"
+RG_LIBRARIES_REF="${RG_LIBRARIES_REF:-main}"
+RAW_GH_SUB="raw"
+RAW_GH_DOMAIN="githubusercontent.com"
+RG_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/rg-sourcemod-libraries/refs/heads/${RG_LIBRARIES_REF}"
 
 # Fetch a shared include file from Radioactive-Gaming/rg-sourcemod-libraries if not already provided locally.
 fetch_rg_include() {
     local rel_path="$1"
     local guard_macro="$2"
     if [ -f "${LOCAL_INC}/${rel_path}" ] || [ -f "${SM_INC}/${rel_path}" ]; then
+        return 0
+    fi
+
+    # Reuse local sibling rg-sourcemod-libraries checkout during multi-repo development if present.
+    if [ -f "${RG_SIBLING_INC}/${rel_path}" ]; then
         return 0
     fi
 
@@ -212,8 +221,6 @@ fetch_rg_include "daily_logger.inc" "_daily_logger_included"
 fetch_rg_include "discord_webhook.inc" "_discord_webhook_included"
 
 # Fetch REST in Pawn (ripext) headers from Radioactive-Gaming/sm-ripext if not already provided locally.
-RAW_GH_SUB="raw"
-RAW_GH_DOMAIN="githubusercontent.com"
 RIPEXT_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/sm-ripext/refs/heads/main/pawn/scripting/include"
 fetch_ripext_include() {
     local rel_path="$1"
@@ -309,10 +316,13 @@ fi
 
 # 5. Compile all .sp files in src/scripting with spcomp64 -E and verify SMX binary headers.
 echo "==> Compiling SourcePawn 1.12 plugins with ${SPCOMP}..."
-# Prioritize repository-local includes ahead of cached and global SourceMod includes.
+# Prioritize repository-local includes ahead of sibling, cached, and global SourceMod includes.
 INC_ARGS=()
 if [ -d "${LOCAL_INC}" ]; then
     INC_ARGS+=("-i${LOCAL_INC}")
+fi
+if [ -d "${RG_SIBLING_INC}" ]; then
+    INC_ARGS+=("-i${RG_SIBLING_INC}")
 fi
 if [ -d "${RG_INC_CACHE}" ]; then
     INC_ARGS+=("-i${RG_INC_CACHE}")
