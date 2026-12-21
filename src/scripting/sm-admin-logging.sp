@@ -81,6 +81,9 @@ static_assert(
  * Data Structures
  * ============================================================================ */
 
+/**
+ * @brief Holds cached live ConVar values and active OnLogAction recursion state.
+ */
 enum struct PluginRuntime
 {
     bool keepMainLog;                            /**< Cached boolean state of sm_al_keep_main_log. */
@@ -101,6 +104,9 @@ enum struct PluginRuntime
     }
 }
 
+/**
+ * @brief Holds parsed admin flag masks, config execution status, and ignored plugin paths.
+ */
 enum struct PluginState
 {
     bool configsExecuted;     /**< True once initial cfg/sourcemod/ config execution completes. */
