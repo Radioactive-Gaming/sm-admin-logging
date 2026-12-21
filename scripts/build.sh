@@ -123,11 +123,7 @@ mkdir -p "${PKG_DIR}/addons/sourcemod/plugins" "${REL_DIR}"
 
 # 1. Enforce strict Unix LF line endings across all repository text files.
 echo "==> Verifying Unix LF line endings..."
-LF_CHECK_PATHS=("src/" "scripts/" "Doxyfile")
-if [ -d ".github" ]; then
-    LF_CHECK_PATHS+=(".github/")
-fi
-if grep -rnI $'\r' "${LF_CHECK_PATHS[@]}"; then
+if grep -rnI $'\r' src/ scripts/ .github/ Doxyfile; then
     echo "Error: Windows CRLF line endings detected. Convert all files to Unix LF." >&2
     exit 1
 fi
