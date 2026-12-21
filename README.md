@@ -12,7 +12,7 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 * **Automated & On-Demand Log Rotation:** Automatically deletes expired `LYYYYMMDD.log` files on server boot, config reload, and midnight rollover (`sm_al_max_days`), with root commands (`sm_al_flush`, `sm_al_clean`) for manual flushing and cleanup.
 * **High-Performance Buffered I/O:** Keeps a single persistent `File` handle open and flushes buffered writes every 5 seconds to minimize disk overhead.
 * **Real-Time Discord Webhook Alerts:** Optionally sends formatted Discord embeds for logged admin actions (`sm_al_discord_webhook`) with customizable accent colors (`sm_al_discord_color`), optional role pings (`sm_al_discord_ping_role`), Markdown escaping, and mention lockdown.
-* **Defense-in-Depth Hardening:** Strips control characters (`\n`, `\r`, `\x1b`) to prevent log injection, confines custom directories strictly under `addons/sourcemod/logs/`, prefers Steam-validated IDs, and falls back to the main SourceMod log if custom file writing fails.
+* **Defense-in-Depth Hardening:** Neutralizes ASCII control bytes (`\n`, `\r`, `\x1b`), Unicode C1 controls (`U+0080`–`U+009F`), line/paragraph separators (`U+2028`–`U+2029`), and Bidi overrides/isolates (`U+202A`–`U+202E`, `U+2066`–`U+2069`) to prevent log injection (`CWE-117`) and text spoofing (`CWE-451`), confines custom directories strictly under `addons/sourcemod/logs/`, prefers Steam-validated IDs, and falls back to the main SourceMod log if custom file writing fails.
 
 ---
 
@@ -20,6 +20,7 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 * **Game:** Team Fortress 2 (or compatible Source engine game)
 * **Server OS:** Debian 13.8 (64-bit) or compatible 64-bit Linux dedicated server host
 * **SourceMod:** 1.12 or newer (64-bit compliant)
+* **Shared Libraries (Build-Time):** [rg-sourcemod-libraries](https://github.com) (`rg_client_cache.inc`, `rg_daily_logger.inc`, `rg_deferred_errors.inc`, `rg_discord_webhook.inc`, `rg_utf8.inc`)
 * **Extensions:** `ripext` (REST in Pawn, optional — required only when `sm_al_discord_webhook` is configured)
 
 ---
@@ -46,9 +47,9 @@ A lightweight, high-performance SourceMod plugin that intercepts all administrat
 | `sm_al_log_dir` | `logs/admin_logging` | Path under `logs/` | Directory relative to `addons/sourcemod/` where daily admin logs are stored. Must remain inside `logs/`. |
 | `sm_al_min_flags` | `""` | Admin flag letters | Minimum admin flag letters required to log a player's actions (e.g., `"b"` or `"bc"`). Leave empty (`""`) to log any player with an admin entry or any flag. |
 | `sm_al_ignore_plugins` | `""` | Comma-separated filenames | Comma-separated list of plugin filenames to exclude from admin logging (e.g., `"afk_manager.smx,mapchooser.smx"`). |
-| `sm_al_discord_webhook` | `""` | Discord webhook URL | Protected Discord webhook URL for real-time embed alerts (`""` = Disabled). |
+| `sm_al_discord_webhook` | `""` | HTTPS Discord webhook URL | Protected Discord webhook URL (`https://discord.com...`) for real-time embed alerts (`""` = Disabled). |
 | `sm_al_discord_color` | `"15105570"` | Decimal integer (`0` – `16777215`) | Decimal RGB color code used on Discord webhook embeds (default `15105570` / `#E67E22`). |
-| `sm_al_discord_ping_role` | `""` | Numeric Discord role ID | Optional numeric Discord role ID to mention on webhook alerts (restricted via `allowed_mentions`). |
+| `sm_al_discord_ping_role` | `""` | 17–20 digit Snowflake ID | Optional numeric Discord role ID to mention on webhook alerts (restricted via `allowed_mentions`). |
 
 ---
 
@@ -123,8 +124,9 @@ L 12/07/2026 - 23:18:45: [basecommands.smx] [CONSOLE] "Console<0><Console><Conso
 | :--- | :--- | :--- |
 | **Delimiter & Timestamp Spoofing** | Rename a test client to `Admin] L 01/01/2026 - 00:00:00: fake` and run an admin action targeting them. | Brackets (`[`, `]`, `<`, `>`, `(`, `)`) are sanitized to `_` and the spoofed timestamp colon is neutralized (`_`). |
 | **Control Characters** | Trigger `LogAction()` containing ASCII control characters (`\r`, `\n`, `\t`, `0x7F`). | Control characters are replaced with spaces; no multi-line log injection occurs. |
+| **Unicode Bidi & C1 Sequences** | Rename a test client with Unicode Right-to-Left Override (`U+202E`) or C1 `NEL` (`U+0085`) bytes and run an admin action. | Multi-byte UTF-8 control and Bidi sequences are replaced with spaces; log lines cannot be visually reversed or split. |
 | **Multi-Byte UTF-8 Truncation** | Pass a >1,024-byte message ending in multi-byte UTF-8 characters (e.g., CJK text or emojis) with a valid target client. | String truncates cleanly on a valid UTF-8 character boundary (no `` replacement characters) and preserves the trailing `(Target: Name <SteamID64>)` tag. |
-| **Re-Entrant `LogAction()`** | Trigger a nested `LogAction()` call (up to depth 4) and an internal `ReportLogErrorSafe()` error inside `OnLogAction`. | Nested actions are captured up to `MAX_LOG_ACTION_DEPTH` without infinite recursion; deferred errors flush cleanly after `OnLogAction` returns. |
+| **Re-Entrant `LogAction()`** | Trigger a nested `LogAction()` call (up to depth 4) and an internal deferred error inside `OnLogAction`. | Nested actions are captured up to `MAX_LOG_ACTION_DEPTH` without infinite recursion; deferred errors flush cleanly via `RG_DeferredErrorQueue` after `OnLogAction` returns. |
 
 ### 4. Flushing, Retention & Lifecycle
 

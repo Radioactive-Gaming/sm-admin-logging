@@ -45,6 +45,6 @@ To help us investigate and resolve the issue quickly, please include:
 
 When evaluating potential issues, please keep the following server trust boundaries in mind:
 * **Trusted Administrators:** Server operators with RCON access or `ADMFLAG_ROOT` (`z`) are considered trusted administrators.
-* **Untrusted Players:** Connected game clients are treated as untrusted input sources (including player display names, chat/command arguments, and pre-validation SteamIDs).
+* **Untrusted Players:** Connected game clients are treated as untrusted input sources (including player display names, chat/command arguments, Unicode Bidi/C1 control sequences, and pre-validation SteamIDs).
 * **Filesystem Confinement:** All log file creation and automated rotation (`sm_al_max_days`) are strictly confined to `LYYYYMMDD.log` files within `addons/sourcemod/logs/`.
-* **Discord Webhook Security:** `sm_al_discord_webhook` is marked `FCVAR_PROTECTED`, untrusted fields are escaped against Markdown injection, and `allowed_mentions` restricts pings strictly to a validated numeric `sm_al_discord_ping_role` ID.
+* **Discord Webhook Security:** `sm_al_discord_webhook` is marked `FCVAR_PROTECTED` and pinned strictly to official `https://discord.com` (`discord.com`, `discord.com`, `discordapp.com`) `/api/.../webhooks/` endpoints (`CWE-918` SSRF prevention), untrusted fields are escaped against Markdown injection, and `allowed_mentions` restricts pings strictly to a validated 17–20 digit numeric `sm_al_discord_ping_role` Snowflake ID.
