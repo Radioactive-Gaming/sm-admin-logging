@@ -1086,25 +1086,31 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
         FormatEx(executorField, sizeof(executorField), "%s (`%s`)", escapedExecutor, clientAuth);
     }
 
-    if (target > 0 && target <= MaxClients && target != client && IsClientConnected(target))
+    /* Preserve target attribution for self-targeted actions (target == client) and
+     * mid-disconnect actions before OnClientDisconnect_Post clears g_Player[target]. */
+    if (target > 0 && target <= MaxClients)
     {
-        bool isBot = IsFakeClient(target);
+        bool targetConnected = IsClientConnected(target);
+        bool isBot = (targetConnected && IsFakeClient(target));
 
-        if (!isBot)
+        if (targetConnected && !isBot)
         {
             g_Player[target].CacheClientAuth();
         }
 
         char rawTargetName[MAX_NAME_LENGTH];
-        GetClientName(target, rawTargetName, sizeof(rawTargetName));
 
-        if (rawTargetName[0] != '\0' && !StrEqual(rawTargetName, "unconnected"))
+        if (targetConnected && GetClientName(target, rawTargetName, sizeof(rawTargetName)) && rawTargetName[0] != '\0' && !StrEqual(rawTargetName, "unconnected"))
         {
             strcopy(g_Player[target].name, sizeof(g_Player[target].name), rawTargetName);
         }
         else if (g_Player[target].name[0] != '\0')
         {
             strcopy(rawTargetName, sizeof(rawTargetName), g_Player[target].name);
+        }
+        else
+        {
+            strcopy(rawTargetName, sizeof(rawTargetName), "Disconnected");
         }
 
         char safeTargetName[MAX_NAME_LENGTH];
