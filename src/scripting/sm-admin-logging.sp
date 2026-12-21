@@ -706,7 +706,12 @@ public void OnClientPutInServer(int client)
 {
     if (!IsFakeClient(client))
     {
-        GetClientName(client, g_Player[client].name, sizeof(g_Player[client].name));
+        char name[MAX_NAME_LENGTH];
+        /* Avoid overwriting cached name if GetClientName fails */
+        if (GetClientName(client, name, sizeof(name)) && name[0] != '\0' && !StrEqual(name, "unconnected"))
+        {
+            strcopy(g_Player[client].name, sizeof(g_Player[client].name), name);
+        }
         g_Player[client].CacheClientAuth();
     }
 }
