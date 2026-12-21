@@ -299,16 +299,19 @@ ConVar g_cvDiscordPingRole; /**< Optional Discord Role ID permitted to be pinged
  * Globals
  * ============================================================================ */
 
-DailyLogger g_DailyLogger;
-RG_DeferredErrorQueue g_ErrorQueue;
-PluginRuntime g_Runtime;
+DailyLogger g_DailyLogger;                /**< Daily rotating file logger instance. */
+RG_DeferredErrorQueue g_ErrorQueue;       /**< Bounded re-entrancy-safe deferred LogError queue. */
+PluginRuntime g_Runtime;                  /**< Live ConVar values and OnLogAction recursion depth state. */
 RG_ClientCache g_Player[MAXPLAYERS + 1]; /**< Cached SteamID and display name state per client slot. */
-PluginState g_PluginState;
+PluginState g_PluginState;              /**< Parsed admin flag masks, config status, and ignored plugins. */
 
 /* ============================================================================
  * Plugin Metadata
  * ============================================================================ */
 
+/**
+ * SourceMod plugin metadata registration.
+ */
 public Plugin myinfo =
 {
     name        = PLUGIN_NAME,
