@@ -76,6 +76,7 @@ static_assert(
 enum struct Player
 {
     int index;                         /**< Client slot index (1 to MaxClients). */
+    bool isBot;                        /**< True when the slot is occupied by a fake client (bot). */
     bool authValidated;                /**< True when cached SteamIDs for the slot are Steam-validated. */
     char auth64[MAX_STEAMID64_LENGTH]; /**< Cached 64-bit SteamID string per client slot. */
     char name[MAX_NAME_LENGTH];        /**< Cached display name per client slot. */
