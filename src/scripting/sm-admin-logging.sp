@@ -607,9 +607,22 @@ public void OnPluginStart()
     {
         g_Player[i].index = i;
 
-        if (IsClientConnected(i) && !IsFakeClient(i))
+        if (IsClientConnected(i))
         {
-            g_Player[i].CacheClientAuth();
+            g_Player[i].isBot = IsFakeClient(i);
+
+            if (g_Player[i].isBot)
+            {
+                char name[MAX_NAME_LENGTH];
+                if (GetClientName(i, name, sizeof(name)) && name[0] != '\0' && !StrEqual(name, "unconnected"))
+                {
+                    strcopy(g_Player[i].name, sizeof(g_Player[i].name), name);
+                }
+            }
+            else
+            {
+                g_Player[i].CacheClientAuth();
+            }
         }
     }
 }
