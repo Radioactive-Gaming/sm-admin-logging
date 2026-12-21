@@ -99,6 +99,13 @@ if [ -z "${SPCOMP}" ] || [ ! -x "${SPCOMP}" ]; then
     exit 1
 fi
 
+# Verify the compiler reports SourcePawn 1.12.x to guarantee 64-bit SM 1.12 bytecode compliance.
+SPCOMP_BANNER="$("${SPCOMP}" 2>&1 | head -n 1 || true)"
+if ! printf '%s\n' "${SPCOMP_BANNER}" | grep -q '1\.12\.'; then
+    echo "Error: Expected SourcePawn 1.12.x compiler, got: ${SPCOMP_BANNER}" >&2
+    exit 1
+fi
+
 SM_INC="${SM_INCLUDE_DIR:-$(dirname "${SPCOMP}")/include}"
 if [ ! -d "${SM_INC}" ]; then
     echo "Error: SourceMod include directory not found at ${SM_INC}. Set SM_INCLUDE_DIR." >&2
@@ -123,9 +130,15 @@ mkdir -p "${PKG_DIR}/addons/sourcemod/plugins" "${REL_DIR}"
 
 # 1. Enforce strict Unix LF line endings across all repository text files.
 echo "==> Verifying Unix LF line endings..."
-if grep -rnI $'\r' src/ scripts/ .github/ Doxyfile; then
+if grep -rnI $'\r' src/ scripts/ .github/ Doxyfile README.md CHANGELOG.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md .gitignore LICENSE; then
     echo "Error: Windows CRLF line endings detected. Convert all files to Unix LF." >&2
     exit 1
+fi
+
+# Run shellcheck on scripts/build.sh if installed locally to enforce GNU/Linux shell standards.
+if command -v shellcheck >/dev/null 2>&1; then
+    echo "==> Auditing shell script compliance with shellcheck..."
+    shellcheck scripts/build.sh
 fi
 
 # 2. Validate translation key and format-specifier parity if translation files exist.

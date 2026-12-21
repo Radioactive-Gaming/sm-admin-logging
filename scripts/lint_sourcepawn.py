@@ -51,10 +51,17 @@ import sys
 from pathlib import Path
 
 REMOVED_KEYWORDS = {"functag", "funcenum", "decl", "using"}
-BANNED_NATIVES = {"GetClientAuthString", "SQL_FastQuery"}
+BANNED_NATIVES = {
+    "GetClientAuthString",
+    "GetMaxClients",
+    "SQL_FastQuery",
+    "SQL_Connect",
+    "SQL_TQuery",
+}
+LEGACY_COLON_TAGS = ("Float:", "String:", "bool:", "Handle:", "Action:")
 EXPENSIVE_TICK_CALLS = {"FindConVar", "RegClientCookie"}
 TICK_HOOKS = {"OnPlayerRunCmd", "OnGameFrame"}
-TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[{}().;,]")
+TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*:|[A-Za-z_][A-Za-z0-9_]*|[{}().;,]")
 
 
 def strip_comments_and_strings(source: str) -> str:
@@ -127,6 +134,13 @@ def lint_file(file_path: Path) -> list[str]:
     if not re.search(r"(^\s*/\*\*|^\s*///)", raw_text, re.MULTILINE):
         errors.append(f"{file_path}: Missing Doxygen documentation comments.")
 
+    # Enforce strict modern SourcePawn 1.12 directives on plugin entrypoints.
+    if file_path.suffix == ".sp":
+        if not re.search(r"^\s*#pragma\s+semicolon\s+1\b", raw_text, re.MULTILINE):
+            errors.append(f"{file_path}: Missing required '#pragma semicolon 1' directive.")
+        if not re.search(r"^\s*#pragma\s+newdecls\s+required\b", raw_text, re.MULTILINE):
+            errors.append(f"{file_path}: Missing required '#pragma newdecls required' directive.")
+
     clean_text = strip_comments_and_strings(raw_text)
     global_vars = collect_globals(clean_text)
 
@@ -137,6 +151,16 @@ def lint_file(file_path: Path) -> list[str]:
                 errors.append(f"{file_path}:{line_no}: Removed SourcePawn keyword '{tok}'.")
             if tok in BANNED_NATIVES:
                 errors.append(f"{file_path}:{line_no}: Banned/deprecated native '{tok}'.")
+            if tok in LEGACY_COLON_TAGS:
+                errors.append(
+                    f"{file_path}:{line_no}: Legacy Pawn colon tag '{tok}'; use transitional SourcePawn 1.12 types."
+                )
+
+        # Block legacy Pawn 'new <ident>' variable declarations (allow 'new <ClassName>(' constructors).
+        if re.search(r"\bnew\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:\[|;|=|,)", line):
+            errors.append(
+                f"{file_path}:{line_no}: Legacy 'new' variable declaration; use transitional SourcePawn 1.12 types."
+            )
 
         # Block repeating timers that omit TIMER_FLAG_NO_MAPCHANGE (prevents map-change handle leaks).
         if ("CreateTimer" in tokens or "CreateDataTimer" in tokens) and "TIMER_REPEAT" in tokens:
