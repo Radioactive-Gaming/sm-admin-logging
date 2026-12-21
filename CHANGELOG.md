@@ -1,6 +1,6 @@
-# Changelog
+# Change Log
 
-## [2.0.1] 2026-12-09
+## v2.0.1 - 2026-12-09
 
 ### Changed
 
@@ -18,7 +18,7 @@
 
 - Added rate-limited file open/write retry backoff and automatic fallback to the main SourceMod log when custom log writes fail.
 
-## [2.0.0] 2026-12-08
+## v2.0.0 - 2026-12-08
 
 ### Added
 
@@ -60,7 +60,7 @@
 - Added fallback to `Plugin_Continue` in `OnLogAction` when custom file writing fails so audit entries are never silently dropped.
 - Added late-load SteamID and name caching in `OnPluginStart` for already-connected players.
 
-## [1.1.2] 2026-09-05
+## v1.1.2 - 2026-09-05
 
 ### Added
 
@@ -77,24 +77,24 @@
 - Formatting.
 - A logic inefficiency for checking the connection status of a client.
 
-## [1.1.1] 2026-01-29
+## v1.1.1 - 2026-01-29
 
 ### Changed
 
 - File name to match new automation.
 
-## [1.1.1] 2026-01-29
+## v1.1.1 - 2026-01-29
 
 ### Changed
 
 - Formatting updates.
 
-## [1.1.0] 2019-12-15
+## v1.1.0 - 2019-12-15
 
 ### Changed
 
 - Updated to new declarations syntax.
 
-## [1.0.0] 2007-09-04
+## v1.0.0 - 2007-09-04
 
 - Initial release.
