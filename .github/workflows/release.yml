@@ -99,7 +99,7 @@ jobs:
           # Fetch standardized RG shared headers from Radioactive-Gaming/rg-sourcemod-libraries
           SM_INC_DEST="/tmp/sm/addons/sourcemod/scripting/include"
           RAW_GH_SUB="raw"
-          RAW_GH_DOMAIN="githubusercontent.com"
+          RAW_GH_DOMAIN="raw.githubusercontent.com"
           RG_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/rg-sourcemod-libraries/refs/heads/main/src/scripting/include"
           RIPEXT_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/sm-ripext/refs/heads/main/pawn/scripting/include"
 

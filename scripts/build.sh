@@ -184,7 +184,7 @@ RG_INC_CACHE="${REPO_ROOT}/.sm-cache/include"
 RG_SIBLING_INC="${REPO_ROOT}/../rg-sourcemod-libraries/src/scripting/include"
 RG_LIBRARIES_REF="${RG_LIBRARIES_REF:-main}"
 RAW_GH_SUB="raw"
-RAW_GH_DOMAIN="githubusercontent.com"
+RAW_GH_DOMAIN="raw.githubusercontent.com"
 RG_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/rg-sourcemod-libraries/refs/heads/${RG_LIBRARIES_REF}"
 
 # Fetch a shared include file from Radioactive-Gaming/rg-sourcemod-libraries if not already provided locally.
