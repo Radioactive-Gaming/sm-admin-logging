@@ -51,9 +51,7 @@ import sys
 from pathlib import Path
 
 # Match SourceMod format specifiers (e.g., %s, %d, %0.2f, %t, %T, %N, %L, %%).
-FORMAT_SPEC_RE = re.compile(
-    r"%(?:%|[+-]?(?:\d+|\*)?(?:\.(?:\d+|\*))?[bcdfiLNsStTuUxX])"
-)
+FORMAT_SPEC_RE = re.compile(r"%(?:%|[+-]?(?:\d+|\*)?(?:\.(?:\d+|\*))?[bcdfiLNsStTuUxX])")
 
 
 def tokenize_keyvalues(text: str, file_path: Path) -> list[str]:
@@ -108,7 +106,7 @@ def tokenize_keyvalues(text: str, file_path: Path) -> list[str]:
 
         # Parse unquoted KeyValues tokens.
         start = idx
-        while idx < length and not text[idx].isspace() and text[idx] not in ('{', '}', '"'):
+        while idx < length and not text[idx].isspace() and text[idx] not in ("{", "}", '"'):
             idx += 1
         tokens.append(text[start:idx])
 
@@ -154,16 +152,12 @@ def parse_phrases_file(file_path: Path) -> dict[str, dict[str, str]]:
             lang_code = tokens[idx]
             idx += 1
             if idx >= total or tokens[idx] in ("{", "}"):
-                raise ValueError(
-                    f"{file_path}: Missing translation value for '{phrase_key}' [{lang_code}]."
-                )
+                raise ValueError(f"{file_path}: Missing translation value for '{phrase_key}' [{lang_code}].")
             lang_value = tokens[idx]
             idx += 1
 
             if lang_code in lang_map:
-                raise ValueError(
-                    f"{file_path}: Duplicate language '{lang_code}' in phrase '{phrase_key}'."
-                )
+                raise ValueError(f"{file_path}: Duplicate language '{lang_code}' in phrase '{phrase_key}'.")
             lang_map[lang_code] = lang_value
 
         if idx >= total or tokens[idx] != "}":
@@ -187,9 +181,7 @@ def validate_file(file_path: Path) -> None:
 
     for phrase_key, lang_map in phrases.items():
         if "en" not in lang_map:
-            raise ValueError(
-                f"{file_path}: Phrase '{phrase_key}' is missing required 'en' entry."
-            )
+            raise ValueError(f"{file_path}: Phrase '{phrase_key}' is missing required 'en' entry.")
 
         en_specs = extract_specifiers(lang_map["en"])
         for lang_code, translated_text in lang_map.items():
@@ -204,9 +196,7 @@ def validate_file(file_path: Path) -> None:
                 )
 
 
-def validate_split_language_file(
-    file_path: Path, lang_dir: str, root_phrases: dict[str, dict[str, str]]
-) -> None:
+def validate_split_language_file(file_path: Path, lang_dir: str, root_phrases: dict[str, dict[str, str]]) -> None:
     """Verify a translations/<lang>/<name>.phrases.txt file against its root 'en' file."""
     phrases = parse_phrases_file(file_path)
     if not phrases:
@@ -214,14 +204,10 @@ def validate_split_language_file(
 
     for phrase_key, lang_map in phrases.items():
         if phrase_key not in root_phrases:
-            raise ValueError(
-                f"{file_path}: Unknown phrase key '{phrase_key}' not present in root English file."
-            )
+            raise ValueError(f"{file_path}: Unknown phrase key '{phrase_key}' not present in root English file.")
 
         if lang_dir not in lang_map:
-            raise ValueError(
-                f"{file_path}: Phrase '{phrase_key}' is missing required '{lang_dir}' entry."
-            )
+            raise ValueError(f"{file_path}: Phrase '{phrase_key}' is missing required '{lang_dir}' entry.")
 
         en_specs = extract_specifiers(root_phrases[phrase_key]["en"])
         for lang_code, translated_text in lang_map.items():
@@ -267,14 +253,10 @@ def main() -> int:
             if len(rel_parts) == 2:
                 lang_dir, file_name = rel_parts
                 if file_name not in root_by_name:
-                    raise ValueError(
-                        f"{phrase_file}: Missing matching root English file '{root_dir / file_name}'."
-                    )
+                    raise ValueError(f"{phrase_file}: Missing matching root English file '{root_dir / file_name}'.")
                 validate_split_language_file(phrase_file, lang_dir, root_by_name[file_name])
             elif len(rel_parts) > 2:
-                raise ValueError(
-                    f"{phrase_file}: Unsupported nested translation directory depth."
-                )
+                raise ValueError(f"{phrase_file}: Unsupported nested translation directory depth.")
     except ValueError as err:
         print(f"Error: {err}", file=sys.stderr)
         return 1

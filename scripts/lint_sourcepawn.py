@@ -151,11 +151,12 @@ def collect_globals(clean_source: str) -> set[str]:
                 ("enum ", "methodmap ", "typedef ", "typeset ", "struct ", "forward ", "native ")
             )
         ):
-                match = re.match(
-                    r"^(?:static\s+|const\s+|stock\s+|public\s+)*[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)",
-                    stripped)
-                if match and match.group(1) not in non_global_tokens:
-                    globals_found.add(match.group(1))
+            match = re.match(
+                r"^(?:static\s+|const\s+|stock\s+|public\s+)*[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)",
+                stripped,
+            )
+            if match and match.group(1) not in non_global_tokens:
+                globals_found.add(match.group(1))
         depth += line.count("{") - line.count("}")
     return globals_found
 
@@ -203,16 +204,12 @@ def lint_file(file_path: Path) -> list[str]:
             and "TIMER_REPEAT" in tokens
             and "TIMER_FLAG_NO_MAPCHANGE" not in tokens
         ):
-                errors.append(
-                    f"{file_path}:{line_no}: TIMER_REPEAT used without TIMER_FLAG_NO_MAPCHANGE."
-                )
+            errors.append(f"{file_path}:{line_no}: TIMER_REPEAT used without TIMER_FLAG_NO_MAPCHANGE.")
 
     # Block ServerCommand/ClientCommand with %s string interpolation (command injection risk).
     for line_no, raw_line in enumerate(raw_text.splitlines(), start=1):
         if re.search(r"\b(ServerCommand|ClientCommand)\s*\([^)]*%s", raw_line):
-            errors.append(
-                f"{file_path}:{line_no}: Unsafe '%s' interpolation in ServerCommand/ClientCommand."
-            )
+            errors.append(f"{file_path}:{line_no}: Unsafe '%s' interpolation in ServerCommand/ClientCommand.")
 
     # Scan brace-delimited blocks for enum struct global accesses and expensive tick calls.
     lines = clean_text.splitlines()
@@ -234,9 +231,7 @@ def lint_file(file_path: Path) -> list[str]:
             for idx, tok in enumerate(tokens):
                 prev_tok = tokens[idx - 1] if idx > 0 else ""
                 if tok in global_vars and prev_tok != ".":
-                    errors.append(
-                        f"{file_path}:{line_no}: Global variable '{tok}' referenced inside enum struct."
-                    )
+                    errors.append(f"{file_path}:{line_no}: Global variable '{tok}' referenced inside enum struct.")
             enum_depth += line.count("{") - line.count("}")
             if enum_depth > 0:
                 enum_opened = True
@@ -255,9 +250,7 @@ def lint_file(file_path: Path) -> list[str]:
         if in_tick_hook:
             for tok in TOKEN_RE.findall(line):
                 if tok in EXPENSIVE_TICK_CALLS:
-                    errors.append(
-                        f"{file_path}:{line_no}: Expensive native '{tok}' called inside {in_tick_hook}."
-                    )
+                    errors.append(f"{file_path}:{line_no}: Expensive native '{tok}' called inside {in_tick_hook}.")
             tick_depth += line.count("{") - line.count("}")
             if tick_depth > 0:
                 tick_opened = True
@@ -279,9 +272,7 @@ def main() -> int:
         print(f"Error: Directory not found: {root_dir}", file=sys.stderr)
         return 1
 
-    units = sorted(
-        p for p in root_dir.rglob("*") if p.is_file() and p.suffix in {".sp", ".inc"}
-    )
+    units = sorted(p for p in root_dir.rglob("*") if p.is_file() and p.suffix in {".sp", ".inc"})
     if not units:
         print(f"Error: No .sp or .inc files found under {root_dir}", file=sys.stderr)
         return 1
