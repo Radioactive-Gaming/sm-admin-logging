@@ -297,3 +297,69 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+    file_path: Path,
+    line_no: int,
+    line: str,
+    state: list[str | bool | int],
+    errors: list[str],
+) -> None:
+    """Update per-frame/per-tick hook tracking and report expensive native invocations."""
+    if not state[0]:
+        hook = next((h for h in TICK_HOOKS if re.search(rf"\b{h}\s*\(", line)), "")
+        if hook:
+            state[:] = [hook, False, 0]
+    if not state[0]:
+        return
+    for tok in TOKEN_RE.findall(line):
+        if tok in EXPENSIVE_TICK_CALLS:
+            errors.append(f"{file_path}:{line_no}: Expensive native '{tok}' called inside {state[0]}.")
+    state[2] = int(state[2]) + line.count("{") - line.count("}")
+    if int(state[2]) > 0:
+        state[1] = True
+    elif state[1]:
+        state[:] = ["", False, 0]
+
+
+def lint_file(file_path: Path) -> list[str]:
+    """Run all deterministic SourcePawn 1.12 checks against a single .sp or .inc file."""
+    raw_text = file_path.read_text(encoding="utf-8")
+    errors = _check_headers_and_pragmas(file_path, raw_text)
+    clean_text = strip_comments_and_strings(raw_text)
+    clean_lines = clean_text.splitlines()
+    for line_no, line in enumerate(clean_lines, start=1):
+        errors.extend(_check_line_rules(file_path, line_no, line))
+    for line_no, raw_line in enumerate(raw_text.splitlines(), start=1):
+        if re.search(r"\b(ServerCommand|ClientCommand)\s*\([^)]*%s", raw_line):
+            errors.append(f"{file_path}:{line_no}: Unsafe '%s' interpolation in ServerCommand/ClientCommand.")
+    errors.extend(_check_scoped_blocks(file_path, clean_lines, collect_globals(clean_text)))
+    return errors
+
+
+def main() -> int:
+    """Discover and lint all .sp and .inc files under the given directory."""
+    if len(sys.argv) != 2:
+        print("Usage: lint_sourcepawn.py <scripting_dir>", file=sys.stderr)
+        return 2
+
+    root_dir = Path(sys.argv[1])
+    if not root_dir.is_dir():
+        print(f"Error: Directory not found: {root_dir}", file=sys.stderr)
+        return 1
+
+    units = sorted(p for p in root_dir.rglob("*") if p.is_file() and p.suffix in {".sp", ".inc"})
+    if not units:
+        print(f"Error: No .sp or .inc files found under {root_dir}", file=sys.stderr)
+        return 1
+
+    all_errors = [err for unit in units for err in lint_file(unit)]
+    for err in all_errors:
+        print(f"Error: {err}", file=sys.stderr)
+    if all_errors:
+        return 1
+
+    print(f"Linted {len(units)} SourcePawn file(s) successfully.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
