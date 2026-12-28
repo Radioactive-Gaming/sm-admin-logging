@@ -89,7 +89,10 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/sm
           # Resolve the newest SourceMod 1.12.0 release tag so future 1.13+ latest tags are never pulled.
-          SM_112_TAG="$(gh release list --repo alliedmodders/sourcemod --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("1.12.0."))][0].tagName')"
+          SM_112_TAG="$(
+            gh release list --repo alliedmodders/sourcemod --limit 50 --json tagName \
+              --jq '[.[] | select(.tagName | startswith("1.12.0."))][0].tagName'
+          )"
           if [ -z "${SM_112_TAG}" ] || [ "${SM_112_TAG}" = "null" ]; then
             echo "Error: Unable to resolve a SourceMod 1.12.0 release tag from alliedmodders/sourcemod." >&2
             exit 1
@@ -105,7 +108,7 @@ jobs:
           # Fetch standardized RG shared headers from Radioactive-Gaming/rg-sourcemod-libraries
           SM_INC_DEST="/tmp/sm/addons/sourcemod/scripting/include"
           RAW_GH_SUB="raw"
-          RAW_GH_DOMAIN="raw.githubusercontent.com"
+          RAW_GH_DOMAIN="githubusercontent.com"
           RG_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/rg-sourcemod-libraries/refs/heads/main/src/scripting/include"
           RIPEXT_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/sm-ripext/refs/heads/main/pawn/scripting/include"
 

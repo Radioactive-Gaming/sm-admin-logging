@@ -1,5 +1,20 @@
 # Change Log
 
+## v2.1.1 - 2026-12-27
+
+### Changed
+
+- **Validation & Translation Scripts:** Decomposed `scripts/lint_sourcepawn.py` and `scripts/validate_translations.py` into smaller single-responsibility helper functions (`McCabe` complexity <= 5), combined nested conditionals, and standardized formatting to 120-character line limits.
+- **Repository Profile Manifest:** Added `.rg-repo.toml` declaring the public `game-plugin` profile (`bash`, `python`, `sourcepawn`).
+
+### Fixed
+
+- **Build Helper Host Resolution (`scripts/build.sh`):** Fixed a duplicate `raw.` subdomain prefix when constructing `https://githubusercontent.com` URLs for external SourceMod and `ripext` header downloads.
+
+### Security
+
+- **GitHub Actions Workflow Hardening:** Moved `github.repository`, `github.sha`, and `github.ref_name` context expressions out of inline `run:` blocks into explicit `env:` variables across `.github/workflows/compile.yml` and `.github/workflows/release.yml`, and wrapped lines exceeding 160 characters.
+
 ## v2.1.0 - 2026-12-21
 
 ### Added

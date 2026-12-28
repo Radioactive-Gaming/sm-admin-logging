@@ -31,15 +31,20 @@ jobs:
 
       # Verify that the pushed Git tag (e.g., v2.0.1) matches PLUGIN_VERSION in sm-admin-logging.sp.
       - name: Verify Git tag matches PLUGIN_VERSION
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          CODE_VERSION="$(grep -E '^#define[[:space:]]+PLUGIN_VERSION[[:space:]]+"' src/scripting/sm-admin-logging.sp | sed -E 's/^#define[[:space:]]+PLUGIN_VERSION[[:space:]]+"([^"]+)".*/\1/')"
+          TAG_VERSION="${RELEASE_TAG#v}"
+          CODE_VERSION="$(
+            grep -E '^#define[[:space:]]+PLUGIN_VERSION[[:space:]]+"' src/scripting/sm-admin-logging.sp \
+              | sed -E 's/^#define[[:space:]]+PLUGIN_VERSION[[:space:]]+"([^"]+)".*/\1/'
+          )"
           if [ -z "${CODE_VERSION}" ] || [ "${TAG_VERSION}" != "${CODE_VERSION}" ]; then
             echo "Error: Git tag version (${TAG_VERSION}) does not match PLUGIN_VERSION (${CODE_VERSION})." >&2
             exit 1
           fi
-          echo "Verified tag ${GITHUB_REF_NAME} matches PLUGIN_VERSION ${CODE_VERSION}."
+          echo "Verified tag ${RELEASE_TAG} matches PLUGIN_VERSION ${CODE_VERSION}."
 
       # Enforce Unix LF line endings and validate/stage translation files before compiling.
       - name: Validate Unix LF line endings and translation files
@@ -84,7 +89,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/sm
-          SM_112_TAG="$(gh release list --repo alliedmodders/sourcemod --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("1.12.0."))][0].tagName')"
+          SM_112_TAG="$(
+            gh release list --repo alliedmodders/sourcemod --limit 50 --json tagName \
+              --jq '[.[] | select(.tagName | startswith("1.12.0."))][0].tagName'
+          )"
           if [ -z "${SM_112_TAG}" ] || [ "${SM_112_TAG}" = "null" ]; then
             echo "Error: Unable to resolve a SourceMod 1.12.0 release tag from alliedmodders/sourcemod." >&2
             exit 1
@@ -99,7 +107,7 @@ jobs:
           # Fetch standardized RG shared headers from Radioactive-Gaming/rg-sourcemod-libraries
           SM_INC_DEST="/tmp/sm/addons/sourcemod/scripting/include"
           RAW_GH_SUB="raw"
-          RAW_GH_DOMAIN="raw.githubusercontent.com"
+          RAW_GH_DOMAIN="githubusercontent.com"
           RG_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/rg-sourcemod-libraries/refs/heads/main/src/scripting/include"
           RIPEXT_RAW_BASE="https://${RAW_GH_SUB}.${RAW_GH_DOMAIN}/Radioactive-Gaming/sm-ripext/refs/heads/main/pawn/scripting/include"
 
@@ -191,10 +199,12 @@ jobs:
 
       # Package Debian 13.8 deployment archive and generate SHA256SUMS checksums.
       - name: Package release archive and generate SHA256SUMS
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           mkdir -p build/release
-          ARCHIVE_NAME="sm-admin-logging-${GITHUB_REF_NAME}-sm1.12-linux-x64.tar.gz"
+          ARCHIVE_NAME="sm-admin-logging-${RELEASE_TAG}-sm1.12-linux-x64.tar.gz"
           tar -czf "build/release/${ARCHIVE_NAME}" -C build/package addons
           (
             cd build/release
@@ -205,11 +215,12 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          gh release create "${GITHUB_REF_NAME}" \
+          gh release create "${RELEASE_TAG}" \
             build/release/*.tar.gz \
             build/release/SHA256SUMS \
-            --title "Admin Logging ${GITHUB_REF_NAME}" \
+            --title "Admin Logging ${RELEASE_TAG}" \
             --verify-tag \
             --generate-notes
