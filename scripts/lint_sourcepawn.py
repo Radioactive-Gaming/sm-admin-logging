@@ -269,6 +269,15 @@ def lint_file(file_path: Path) -> list[str]:
     return errors
 
 
+def _find_sp_files(root_dir: Path) -> list[Path] | int:
+    """Return sorted .sp/.inc files under root_dir or exit code 1 if none exist."""
+    units = sorted(p for p in root_dir.rglob("*") if p.is_file() and p.suffix in {".sp", ".inc"})
+    if not units:
+        print(f"Error: No .sp or .inc files found under {root_dir}", file=sys.stderr)
+        return 1
+    return units
+
+
 def _discover_sourcepawn_units(argv: list[str]) -> list[Path] | int:
     """Validate CLI args and return sorted .sp/.inc files or an integer exit code."""
     if len(argv) != 2:
@@ -278,11 +287,17 @@ def _discover_sourcepawn_units(argv: list[str]) -> list[Path] | int:
     if not root_dir.is_dir():
         print(f"Error: Directory not found: {root_dir}", file=sys.stderr)
         return 1
-    units = sorted(p for p in root_dir.rglob("*") if p.is_file() and p.suffix in {".sp", ".inc"})
-    if not units:
-        print(f"Error: No .sp or .inc files found under {root_dir}", file=sys.stderr)
+    return _find_sp_files(root_dir)
+
+
+def _report_lint_errors(all_errors: list[str], unit_count: int) -> int:
+    """Print any SourcePawn lint findings to stderr and return exit code 0 or 1."""
+    for err in all_errors:
+        print(f"Error: {err}", file=sys.stderr)
+    if all_errors:
         return 1
-    return units
+    print(f"Linted {unit_count} SourcePawn file(s) successfully.")
+    return 0
 
 
 def main() -> int:
@@ -291,12 +306,7 @@ def main() -> int:
     if isinstance(units, int):
         return units
     all_errors = [err for unit in units for err in lint_file(unit)]
-    for err in all_errors:
-        print(f"Error: {err}", file=sys.stderr)
-    if all_errors:
-        return 1
-    print(f"Linted {len(units)} SourcePawn file(s) successfully.")
-    return 0
+    return _report_lint_errors(all_errors, len(units))
 
 
 if __name__ == "__main__":
