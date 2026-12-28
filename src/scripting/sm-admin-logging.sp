@@ -67,7 +67,7 @@
 #define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file." /**< Plugin description string. */
 #define PLUGIN_NAME             "Admin logging" /**< Display name of the plugin. */
 #define PLUGIN_URL              "https://github.com" /**< Repository URL for plugin metadata. */
-#define PLUGIN_VERSION          "2.1.1" /**< Semantic version of the plugin. */
+#define PLUGIN_VERSION          "2.1.2" /**< Semantic version of the plugin. */
 
 /* Compile-time guard ensuring MAX_LOG_LINE_LENGTH can always hold the 24-byte
  * timestamp prefix, plugin tag, executor tag, MAX_SAFE_MESSAGE_LENGTH payload,
@@ -770,7 +770,7 @@ public void Event_PlayerChangeName(Event event, const char[] name, bool dontBroa
 {
     int client = GetClientOfUserId(event.GetInt("userid"));
 
-    if (client > 0 && client <= MaxClients && !IsFakeClient(client))
+    if (client > 0 && client <= MaxClients && IsClientConnected(client) && !IsFakeClient(client))
     {
         event.GetString("newname", g_Player[client].name, sizeof(g_Player[client].name));
     }
@@ -1247,7 +1247,7 @@ Action HandleLogAction(Handle source, Identity ident, int client, int target, co
             return Plugin_Continue;
         }
     }
-    else if (IsFakeClient(client) || !g_Player[client].IsLoggableAdmin(g_PluginState.minFlags))
+    else if ((IsClientConnected(client) ? IsFakeClient(client) : g_Player[client].isBot) || !g_Player[client].IsLoggableAdmin(g_PluginState.minFlags))
     {
         return Plugin_Continue;
     }
