@@ -141,15 +141,16 @@ def collect_globals(clean_source: str) -> set[str]:
     depth = 0
     for line in clean_source.splitlines():
         stripped = line.strip()
-        if depth == 0 and stripped and not stripped.startswith("#"):
-            # Only inspect complete single-line variable declarations (ending with ';' or containing '=').
-            if (
-                "(" not in stripped
-                and (";" in stripped or "=" in stripped)
-                and not stripped.startswith(
-                    ("enum ", "methodmap ", "typedef ", "typeset ", "struct ", "forward ", "native ")
-                )
-            ):
+        if (
+            depth == 0
+            and stripped
+            and not stripped.startswith("#")
+            and "(" not in stripped
+            and (";" in stripped or "=" in stripped)
+            and not stripped.startswith(
+                ("enum ", "methodmap ", "typedef ", "typeset ", "struct ", "forward ", "native ")
+            )
+        ):
                 match = re.match(
                     r"^(?:static\s+|const\s+|stock\s+|public\s+)*[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)",
                     stripped)
@@ -197,8 +198,11 @@ def lint_file(file_path: Path) -> list[str]:
             )
 
         # Block repeating timers that omit TIMER_FLAG_NO_MAPCHANGE (prevents map-change handle leaks).
-        if ("CreateTimer" in tokens or "CreateDataTimer" in tokens) and "TIMER_REPEAT" in tokens:
-            if "TIMER_FLAG_NO_MAPCHANGE" not in tokens:
+        if (
+            ("CreateTimer" in tokens or "CreateDataTimer" in tokens)
+            and "TIMER_REPEAT" in tokens
+            and "TIMER_FLAG_NO_MAPCHANGE" not in tokens
+        ):
                 errors.append(
                     f"{file_path}:{line_no}: TIMER_REPEAT used without TIMER_FLAG_NO_MAPCHANGE."
                 )
