@@ -285,3 +285,36 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+            validate_split_language_file(phrase_file, lang_dir, root_by_name[file_name])
+        elif len(rel_parts) > 2:
+            raise ValueError(f"{phrase_file}: Unsupported nested translation directory depth.")
+
+
+def main() -> int:
+    """Discover and validate all .phrases.txt files under the target directory."""
+    if len(sys.argv) != 2:
+        print("Usage: validate_translations.py <translations_dir>", file=sys.stderr)
+        return 2
+
+    root_dir = Path(sys.argv[1])
+    if not root_dir.is_dir():
+        print(f"Error: Directory not found: {root_dir}", file=sys.stderr)
+        return 1
+
+    phrase_files = sorted(root_dir.rglob("*.phrases.txt"))
+    if not phrase_files:
+        print(f"Error: No .phrases.txt files found under {root_dir}", file=sys.stderr)
+        return 1
+
+    try:
+        _validate_phrase_tree(root_dir, phrase_files)
+    except ValueError as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
+
+    print(f"Validated {len(phrase_files)} translation file(s) successfully.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
