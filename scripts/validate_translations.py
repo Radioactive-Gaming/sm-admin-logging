@@ -46,12 +46,10 @@ def _next_token(text: str, idx: int, file_path: Path) -> tuple[str | None, int]:
         return None, idx + 1
     if text[idx : idx + 2] == "//":
         nl = text.find("\n", idx)
-        return None, (len(text) if nl == -1 else nl + 1)
+        return None, len(text) if nl == -1 else nl + 1
     if ch in ("{", "}"):
         return ch, idx + 1
-    if ch == '"':
-        return _read_quoted_token(text, idx + 1, file_path)
-    return _read_bare_token(text, idx)
+    return _read_quoted_token(text, idx + 1, file_path) if ch == '"' else _read_bare_token(text, idx)
 
 
 def tokenize_keyvalues(text: str, file_path: Path) -> list[str]:
@@ -130,15 +128,20 @@ def _parse_root_phrases(tokens: list[str], file_path: Path) -> dict[str, dict[st
     raise ValueError(f"{file_path}: Missing closing '}}' for root 'Phrases' block.")
 
 
-def parse_phrases_file(file_path: Path) -> dict[str, dict[str, str]]:
-    """Parse a SourceMod .phrases.txt file into {phrase_key: {lang: value}}."""
+def _decode_utf8_no_bom(file_path: Path) -> str:
+    """Read file_path as UTF-8 and reject UTF-8 byte-order marks."""
     raw_bytes = file_path.read_bytes()
     if raw_bytes.startswith(b"\xef\xbb\xbf"):
         raise ValueError(f"{file_path}: UTF-8 BOM is not permitted; use plain UTF-8.")
     try:
-        tokens = tokenize_keyvalues(raw_bytes.decode("utf-8"), file_path)
+        return raw_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(f"{file_path}: Invalid UTF-8 encoding: {exc}") from exc
+
+
+def parse_phrases_file(file_path: Path) -> dict[str, dict[str, str]]:
+    """Parse a SourceMod .phrases.txt file into {phrase_key: {lang: value}}."""
+    tokens = tokenize_keyvalues(_decode_utf8_no_bom(file_path), file_path)
     if len(tokens) < 3 or tokens[0] != "Phrases" or tokens[1] != "{":
         raise ValueError(f"{file_path}: Expected top-level 'Phrases' KeyValues block.")
     return _parse_root_phrases(tokens, file_path)
@@ -194,6 +197,21 @@ def validate_split_language_file(
         _verify_specifier_parity(file_path, phrase_key, extract_specifiers(root_phrases[phrase_key]["en"]), lang_map)
 
 
+def _validate_subdir_phrase(
+    root_dir: Path,
+    phrase_file: Path,
+    rel_parts: tuple[str, ...],
+    root_by_name: dict[str, dict[str, dict[str, str]]],
+) -> None:
+    """Validate a nested language translation file against its root English file."""
+    if len(rel_parts) > 2:
+        raise ValueError(f"{phrase_file}: Unsupported nested translation directory depth.")
+    lang_dir, file_name = rel_parts
+    if file_name not in root_by_name:
+        raise ValueError(f"{phrase_file}: Missing matching root English file '{root_dir / file_name}'.")
+    validate_split_language_file(phrase_file, lang_dir, root_by_name[file_name])
+
+
 def _validate_phrase_tree(root_dir: Path, phrase_files: list[Path]) -> None:
     """Validate root English phrase files first, then split language subdirectory files."""
     root_by_name: dict[str, dict[str, dict[str, str]]] = {}
@@ -204,13 +222,8 @@ def _validate_phrase_tree(root_dir: Path, phrase_files: list[Path]) -> None:
 
     for phrase_file in phrase_files:
         rel_parts = phrase_file.relative_to(root_dir).parts
-        if len(rel_parts) == 2:
-            lang_dir, file_name = rel_parts
-            if file_name not in root_by_name:
-                raise ValueError(f"{phrase_file}: Missing matching root English file '{root_dir / file_name}'.")
-            validate_split_language_file(phrase_file, lang_dir, root_by_name[file_name])
-        elif len(rel_parts) > 2:
-            raise ValueError(f"{phrase_file}: Unsupported nested translation directory depth.")
+        if len(rel_parts) >= 2:
+            _validate_subdir_phrase(root_dir, phrase_file, rel_parts, root_by_name)
 
 
 def _discover_phrase_files(argv: list[str]) -> tuple[Path, list[Path]] | int:
