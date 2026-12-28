@@ -2,17 +2,17 @@
 
 *Inspired by [Bailopan's original plugin](https://alliedmods.net).*
 
-Admin Logging is a lightweight SourceMod plugin that captures every admin command and action on your server and saves them into a single, easy-to-read daily log file (`LYYYYMMDD.log`), with optional real-time Discord alerts.
+Admin Logging is a lightweight SourceMod plugin that captures every admin command and action on your server and saves them into a single, easy-to-read daily log file, with optional real-time Discord alerts.
 
 ## Features
-* **One Clean Daily Log:** Groups all admin actions into a single daily file (`LYYYYMMDD.log`) that automatically rolls over at midnight.
+* **One Clean Daily Log:** Groups all admin actions into a single daily file that automatically rolls over at midnight.
 * **Automatic SteamID64 Details:** Adds missing `SteamID64` tags for both the admin and the target player—even if the target was just kicked or banned.
-* **Map-Start Markers:** Optionally logs a marker (`sm_al_log_map_changes`) whenever a map loads so you can easily tell which map an action happened on.
-* **Flexible Filtering:** Filter logs by admin flag letters (`sm_al_min_flags`), toggle console and RCON logging (`sm_al_log_console`), and skip noisy plugins (`sm_al_ignore_plugins`).
-* **Automatic & Manual Cleanup:** Automatically deletes old `LYYYYMMDD.log` files on server startup, config reload, and midnight rollover (`sm_al_max_days`), plus `sm_al_flush` and `sm_al_clean` commands for immediate control.
+* **Map-Start Markers:** Optionally logs a marker whenever a map loads so you can easily tell which map an action happened on.
+* **Flexible Filtering:** Filter logs by admin flag letters, toggle console and RCON logging, and skip noisy plugins.
+* **Automatic & Manual Cleanup:** Automatically deletes old `LYYYYMMDD.log` files on server startup, config reload, and midnight rollover, plus `sm_al_flush` and `sm_al_clean` commands for immediate control.
 * **Low-Overhead Disk Writes:** Keeps a single log file open and flushes buffered entries every 5 seconds so disk I/O stays light during busy matches.
-* **Real-Time Discord Alerts:** Optionally posts formatted embeds to a Discord channel (`sm_al_discord_webhook`) with custom embed colors (`sm_al_discord_color`), optional role mentions (`sm_al_discord_ping_role`), Markdown escaping, and mention lockdown.
-* **Built-In Safety Guards:** Strips hidden control and text-direction characters (`\n`, `\r`, `\x1b`, Unicode C1/Bidi controls) so player names cannot forge fake log lines, locks custom log folders inside `addons/sourcemod/logs/`, prefers Steam-verified IDs, and falls back to the standard SourceMod log if writing fails.
+* **Real-Time Discord Alerts:** Optionally posts formatted embeds to a Discord channel with custom embed colors, optional role mentions, Markdown escaping, and mention lockdown.
+* **Built-In Safety Guards:** Strips hidden control and text-direction characters so player names cannot forge fake log lines, locks custom log folders inside `addons/sourcemod/logs/`, prefers Steam-verified IDs, and falls back to the standard SourceMod log if writing fails.
 
 ---
 
@@ -21,7 +21,7 @@ Admin Logging is a lightweight SourceMod plugin that captures every admin comman
 * **Server OS:** Debian 13.8 (64-bit) or any compatible 64-bit Linux dedicated server
 * **SourceMod:** 1.12 or newer (64-bit)
 * **Shared Libraries (for building from source):** [rg-sourcemod-libraries](https://github.com) (`rg_client_cache.inc`, `rg_daily_logger.inc`, `rg_deferred_errors.inc`, `rg_discord_webhook.inc`, `rg_utf8.inc`)
-* **Extensions:** `ripext` (REST in Pawn — optional, needed only if you enable `sm_al_discord_webhook`)
+* **Extensions:** `ripext`
 
 ---
 
@@ -43,8 +43,8 @@ Admin Logging is a lightweight SourceMod plugin that captures every admin comman
 | `sm_al_log_console` | `1` | `0` or `1` | Include console and RCON admin actions (`1` = Yes, `0` = No). |
 | `sm_al_log_map_changes` | `1` | `0` or `1` | Log a `Map started` marker whenever a map loads (`1` = Yes, `0` = No). |
 | `sm_al_log_dir` | `logs/admin_logging` | Subfolder inside `logs/` | Folder relative to `addons/sourcemod/` where daily admin logs are saved. Must stay inside `logs/`. |
-| `sm_al_min_flags` | `""` | Admin flag letters | Minimum admin flag letters required to log a player's actions (for example, `"b"` or `"bc"`). Leave blank (`""`) to log any admin. |
-| `sm_al_ignore_plugins` | `""` | Comma-separated filenames | Comma-separated list of plugins to exclude from admin logging (for example, `"afk_manager.smx,mapchooser.smx"`). |
+| `sm_al_min_flags` | `""` | Admin flag letters | Minimum admin flag letters required to log a player's actions. Leave blank (`""`) to log any admin. |
+| `sm_al_ignore_plugins` | `""` | Comma-separated filenames | Comma-separated list of plugins to exclude from admin logging. |
 | `sm_al_discord_webhook` | `""` | HTTPS Discord webhook URL | Protected Discord webhook URL (`https://discord.com...`) for real-time embed alerts (`""` = Disabled). |
 | `sm_al_discord_color` | `"15105570"` | Decimal integer (`0` – `16777215`) | Decimal RGB color code for Discord webhook embeds (default `15105570` / `#E67E22`). |
 | `sm_al_discord_ping_role` | `""` | 17–20 digit Role ID | Optional Discord Role ID to mention on webhook alerts (only this role can be pinged). |
@@ -62,7 +62,7 @@ Admin Logging is a lightweight SourceMod plugin that captures every admin comman
 
 ## Example Log Output
 
-Logs are saved in `addons/sourcemod/logs/admin_logging/LYYYYMMDD.log` (for example, `L20261207.log`):
+Logs are saved in `addons/sourcemod/logs/admin_logging/LYYYYMMDD.log`:
 
 ```text
 L 12/07/2026 - 23:14:00: [sm-admin-logging.smx] Map started: pl_upward

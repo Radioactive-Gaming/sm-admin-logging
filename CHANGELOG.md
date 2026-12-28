@@ -4,16 +4,16 @@
 
 ### Changed
 
-- **Validation & Translation Scripts:** Decomposed `scripts/lint_sourcepawn.py` and `scripts/validate_translations.py` into smaller single-responsibility helper functions (`McCabe` complexity <= 5), combined nested conditionals, and standardized formatting to 120-character line limits.
-- **Repository Profile Manifest:** Added `.rg-repo.toml` declaring the public `game-plugin` profile (`bash`, `python`, `sourcepawn`).
+- **Cleaner Validation & Translation Scripts:** Broke down `scripts/lint_sourcepawn.py` and `scripts/validate_translations.py` into smaller, single-purpose helper functions and standardized formatting to 120-character lines.
+- **Repository Metadata:** Added `.rg-repo.toml` to define the public game-plugin profile for Bash, Python, and SourcePawn.
 
 ### Fixed
 
-- **Build Helper Host Resolution (`scripts/build.sh`):** Fixed a duplicate `raw.` subdomain prefix when constructing `https://githubusercontent.com` URLs for external SourceMod and `ripext` header downloads.
+- **Off-Box Header Downloads:** Fixed a duplicate `raw.` subdomain prefix in `scripts/build.sh` so external SourceMod and `ripext` headers resolve and download cleanly on fresh builds.
 
 ### Security
 
-- **GitHub Actions Workflow Hardening:** Moved `github.repository`, `github.sha`, and `github.ref_name` context expressions out of inline `run:` blocks into explicit `env:` variables across `.github/workflows/compile.yml` and `.github/workflows/release.yml`, and wrapped lines exceeding 160 characters.
+- **Hardened GitHub Actions Workflows:** Moved GitHub repository, commit, and tag context variables out of inline shell scripts and into explicit environment variables across our compile and release workflows.
 
 ## v2.1.0 - 2026-12-21
 
