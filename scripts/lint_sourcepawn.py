@@ -68,22 +68,44 @@ def _skip_block_comment(source: str, idx: int, out: list[str]) -> int:
     return idx
 
 
+def _step_literal_char(source: str, idx: int, quote: str, out: list[str]) -> tuple[int, bool]:
+    """Consume one character or escape inside a quoted literal; return (next_idx, closed)."""
+    if source[idx] == "\\" and idx + 1 < len(source):
+        out.extend([" ", " "])
+        return idx + 2, False
+    if source[idx] == quote:
+        out.append(" ")
+        return idx + 1, True
+    out.append("\n" if source[idx] == "\n" else " ")
+    return idx + 1, False
+
+
 def _skip_quoted_literal(source: str, idx: int, quote: str, out: list[str]) -> int:
     """Advance past a single- or double-quoted literal, preserving newlines."""
     out.append(" ")
     idx += 1
     length = len(source)
     while idx < length:
-        if source[idx] == "\\" and idx + 1 < length:
-            out.extend([" ", " "])
-            idx += 2
-        elif source[idx] == quote:
-            out.append(" ")
-            return idx + 1
-        else:
-            out.append("\n" if source[idx] == "\n" else " ")
-            idx += 1
+        idx, closed = _step_literal_char(source, idx, quote, out)
+        if closed:
+            return idx
     return idx
+
+
+def _consume_source_segment(source: str, idx: int, out: list[str]) -> int:
+    """Consume one comment, string literal, or ordinary character starting at idx."""
+    pair = source[idx : idx + 2]
+    if pair == "//":
+        end = source.find("\n", idx)
+        step = (len(source) - idx) if end == -1 else (end - idx)
+        out.extend([" "] * step)
+        return idx + step
+    if pair == "/*":
+        return _skip_block_comment(source, idx, out)
+    if source[idx] in ('"', "'"):
+        return _skip_quoted_literal(source, idx, source[idx], out)
+    out.append(source[idx])
+    return idx + 1
 
 
 def strip_comments_and_strings(source: str) -> str:
@@ -92,31 +114,20 @@ def strip_comments_and_strings(source: str) -> str:
     idx = 0
     length = len(source)
     while idx < length:
-        pair = source[idx : idx + 2]
-        if pair == "//":
-            end = source.find("\n", idx)
-            step = (length - idx) if end == -1 else (end - idx)
-            out.extend([" "] * step)
-            idx += step
-        elif pair == "/*":
-            idx = _skip_block_comment(source, idx, out)
-        elif source[idx] in ('"', "'"):
-            idx = _skip_quoted_literal(source, idx, source[idx], out)
-        else:
-            out.append(source[idx])
-            idx += 1
+        idx = _consume_source_segment(source, idx, out)
     return "".join(out)
+
+
+def _has_decl_syntax(stripped: str) -> bool:
+    """Return True if stripped line has variable declaration punctuation without call parens."""
+    return "(" not in stripped and (";" in stripped or "=" in stripped)
 
 
 def _is_candidate_global(stripped: str) -> bool:
     """Return True if a top-level stripped line looks like a variable declaration."""
-    return (
-        bool(stripped)
-        and not stripped.startswith("#")
-        and "(" not in stripped
-        and (";" in stripped or "=" in stripped)
-        and not stripped.startswith(DECL_PREFIXES)
-    )
+    if not stripped or stripped.startswith("#") or stripped.startswith(DECL_PREFIXES):
+        return False
+    return _has_decl_syntax(stripped)
 
 
 def _extract_global_name(stripped: str) -> str | None:
@@ -196,6 +207,20 @@ def _update_brace_state(line: str, state: list[object], reset_val: str | bool) -
         state[:] = [reset_val, False, 0]
 
 
+def _check_enum_line_tokens(
+    file_path: Path,
+    line_no: int,
+    line: str,
+    global_vars: set[str],
+    errors: list[str],
+) -> None:
+    """Report direct global variable references inside an active enum struct line."""
+    tokens = TOKEN_RE.findall(line)
+    for idx, tok in enumerate(tokens):
+        if tok in global_vars and (idx == 0 or tokens[idx - 1] != "."):
+            errors.append(f"{file_path}:{line_no}: Global variable '{tok}' referenced inside enum struct.")
+
+
 def _scan_enum_struct_line(
     file_path: Path,
     line_no: int,
@@ -209,11 +234,15 @@ def _scan_enum_struct_line(
         state[:] = [True, False, 0]
     if not state[0]:
         return
-    tokens = TOKEN_RE.findall(line)
-    for idx, tok in enumerate(tokens):
-        if tok in global_vars and (idx == 0 or tokens[idx - 1] != "."):
-            errors.append(f"{file_path}:{line_no}: Global variable '{tok}' referenced inside enum struct.")
+    _check_enum_line_tokens(file_path, line_no, line, global_vars, errors)
     _update_brace_state(line, state, False)
+
+
+def _detect_tick_hook(line: str, state: list[object]) -> None:
+    """Activate tick-hook tracking in state if line begins a per-tick callback."""
+    hook = next((h for h in TICK_HOOKS if re.search(rf"\b{h}\s*\(", line)), "")
+    if hook:
+        state[:] = [hook, False, 0]
 
 
 def _scan_tick_hook_line(
@@ -225,9 +254,7 @@ def _scan_tick_hook_line(
 ) -> None:
     """Update per-frame/per-tick hook tracking and report expensive native invocations."""
     if not state[0]:
-        hook = next((h for h in TICK_HOOKS if re.search(rf"\b{h}\s*\(", line)), "")
-        if hook:
-            state[:] = [hook, False, 0]
+        _detect_tick_hook(line, state)
     if not state[0]:
         return
     for tok in TOKEN_RE.findall(line):

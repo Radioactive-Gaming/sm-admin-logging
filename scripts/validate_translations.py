@@ -39,14 +39,19 @@ def _read_bare_token(text: str, idx: int) -> tuple[str, int]:
     return text[start:idx], idx
 
 
+def _skip_line_comment(text: str, idx: int) -> int:
+    """Return index immediately following the newline ending a // comment."""
+    nl = text.find("\n", idx)
+    return len(text) if nl == -1 else nl + 1
+
+
 def _next_token(text: str, idx: int, file_path: Path) -> tuple[str | None, int]:
     """Read the next KeyValues token or skip whitespace/comment starting at idx."""
     ch = text[idx]
     if ch.isspace():
         return None, idx + 1
     if text[idx : idx + 2] == "//":
-        nl = text.find("\n", idx)
-        return None, len(text) if nl == -1 else nl + 1
+        return None, _skip_line_comment(text, idx)
     if ch in ("{", "}"):
         return ch, idx + 1
     return _read_quoted_token(text, idx + 1, file_path) if ch == '"' else _read_bare_token(text, idx)
