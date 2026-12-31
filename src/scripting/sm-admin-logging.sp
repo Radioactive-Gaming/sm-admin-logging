@@ -32,7 +32,7 @@
  * consolidated daily log file (LYYYYMMDD.log), with optional console/RCON
  * logging, flag filtering, custom log subdirectories, and automated log rotation.
  *
- * @version     2.1.0
+ * @version     2.1.3
  * @copyright   Radioactive Gaming
  * License:     GPL-3.0-or-later
  */
@@ -67,7 +67,7 @@
 #define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file." /**< Plugin description string. */
 #define PLUGIN_NAME             "Admin logging" /**< Display name of the plugin. */
 #define PLUGIN_URL              "https://github.com" /**< Repository URL for plugin metadata. */
-#define PLUGIN_VERSION          "2.1.2" /**< Semantic version of the plugin. */
+#define PLUGIN_VERSION          "2.1.3" /**< Semantic version of the plugin. */
 
 /* Compile-time guard ensuring MAX_LOG_LINE_LENGTH can always hold the 24-byte
  * timestamp prefix, plugin tag, executor tag, MAX_SAFE_MESSAGE_LENGTH payload,

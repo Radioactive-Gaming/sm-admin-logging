@@ -1,5 +1,22 @@
 # Change Log
 
+## v2.1.3 - 2026-12-31
+
+### Fixed
+
+- **Discord Webhook URL Validation:** Updated `rg_discord_webhook.inc` so valid `discord.com`, `ptb.discord.com`, `canary.discord.com`, and `discordapp.com` webhook endpoints are accepted instead of rejected by off-by-one host prefix lengths.
+- **Disconnected Client Admin Check:** Guarded `RG_ClientCache.IsLoggableAdmin()` with `IsClientConnected()` in `rg_client_cache.inc` so mid-disconnect events never trigger disconnected-client native errors.
+
+### Changed
+
+- **Centralized Build & Linting Tooling:** Removed duplicate `scripts/lint_sourcepawn.py` and `scripts/validate_translations.py` copies in favor of the master `rg-repo-template` linter locally and `spcomp64 -E` + Doxygen in public CI.
+
+## v2.1.2 - 2026-12-30
+
+### Fixed
+
+- **Mid-Disconnect Client Connection Guards:** Guarded client connection state checks during disconnect races in `Event_PlayerChangeName()` and `HandleLogAction()`.
+
 ## v2.1.1 - 2026-12-27
 
 ### Changed
