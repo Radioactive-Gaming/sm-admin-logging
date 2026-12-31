@@ -1,5 +1,11 @@
 # Change Log
 
+## v2.1.5 - 2026-12-31
+
+### Fixed
+
+- **Optional `ripext` Native Registration (`__ext_rip_SetNTVOptional`):** Marked all `JSONArray`, `JSONObject`, `HTTPRequest`, and `HTTPResponse` natives optional via `MarkNativeAsOptional()` in `rg_discord_webhook.inc` and guarded non-target `WriteAdminLog()` webhook dispatch with `sm_al_discord_enabled` and `Discord_IsExtensionAvailable()` so `sm-admin-logging.smx` loads cleanly without `rip.ext`.
+
 ## v2.1.4 - 2026-12-31
 
 ### Added

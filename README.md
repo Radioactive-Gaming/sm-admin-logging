@@ -37,7 +37,7 @@ Admin Logging is a lightweight SourceMod plugin that captures every admin comman
 
 | ConVar | Default | Accepted Values | What It Does |
 | :--- | :--- | :--- | :--- |
-| `sm_al_version` | `2.1.4` | Read-only | Shows the running version of Admin Logging. |
+| `sm_al_version` | `2.1.5` | Read-only | Shows the running version of Admin Logging. |
 | `sm_al_keep_main_log` | `0` | `0` or `1` | Also write admin actions to the standard SourceMod log (`1` = Yes, `0` = No). |
 | `sm_al_max_days` | `30` | `0` – `365` | Delete `LYYYYMMDD.log` files older than this many days on startup and midnight rollover (`0` = Keep forever). |
 | `sm_al_log_console` | `1` | `0` or `1` | Include console and RCON admin actions (`1` = Yes, `0` = No). |

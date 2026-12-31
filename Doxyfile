@@ -3,7 +3,7 @@
 
 # Project metadata (kept aligned with plugin version 2.0.1 without altering source version).
 PROJECT_NAME           = "Admin Logging"
-PROJECT_NUMBER         = "2.1.4"
+PROJECT_NUMBER         = "2.1.5"
 PROJECT_BRIEF          = "SourceMod 1.12 Consolidated Admin Action Logging Plugin"
 
 # Output directory inside build/ so generated artifacts never pollute tracked source trees.
