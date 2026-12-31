@@ -21,7 +21,7 @@ Admin Logging is a lightweight SourceMod plugin that captures every admin comman
 * **Server OS:** Debian 13.8 (64-bit) or any compatible 64-bit Linux dedicated server
 * **SourceMod:** 1.12 or newer (64-bit)
 * **Shared Libraries (for building from source):** [rg-sourcemod-libraries](https://github.com) (`rg_client_cache.inc`, `rg_daily_logger.inc`, `rg_deferred_errors.inc`, `rg_discord_webhook.inc`, `rg_utf8.inc`)
-* **Extensions:** `ripext`
+* **Extensions (Optional):** `ripext` (required only when `sm_al_discord_enabled` is set to `1`)
 
 ---
 
@@ -37,7 +37,7 @@ Admin Logging is a lightweight SourceMod plugin that captures every admin comman
 
 | ConVar | Default | Accepted Values | What It Does |
 | :--- | :--- | :--- | :--- |
-| `sm_al_version` | `2.1.3` | Read-only | Shows the running version of Admin Logging. |
+| `sm_al_version` | `2.1.4` | Read-only | Shows the running version of Admin Logging. |
 | `sm_al_keep_main_log` | `0` | `0` or `1` | Also write admin actions to the standard SourceMod log (`1` = Yes, `0` = No). |
 | `sm_al_max_days` | `30` | `0` – `365` | Delete `LYYYYMMDD.log` files older than this many days on startup and midnight rollover (`0` = Keep forever). |
 | `sm_al_log_console` | `1` | `0` or `1` | Include console and RCON admin actions (`1` = Yes, `0` = No). |
@@ -45,6 +45,7 @@ Admin Logging is a lightweight SourceMod plugin that captures every admin comman
 | `sm_al_log_dir` | `logs/admin_logging` | Subfolder inside `logs/` | Folder relative to `addons/sourcemod/` where daily admin logs are saved. Must stay inside `logs/`. |
 | `sm_al_min_flags` | `""` | Admin flag letters | Minimum admin flag letters required to log a player's actions. Leave blank (`""`) to log any admin. |
 | `sm_al_ignore_plugins` | `""` | Comma-separated filenames | Comma-separated list of plugins to exclude from admin logging. |
+| `sm_al_discord_enabled` | `0` | `0` or `1` | Directly send admin action alerts to Discord via `ripext` (`1` = Enabled, `0` = Flat-file only). |
 | `sm_al_discord_webhook` | `""` | HTTPS Discord webhook URL | Protected Discord webhook URL (`https://discord.com...`) for real-time embed alerts (`""` = Disabled). |
 | `sm_al_discord_color` | `"15105570"` | Decimal integer (`0` – `16777215`) | Decimal RGB color code for Discord webhook embeds (default `15105570` / `#E67E22`). |
 | `sm_al_discord_ping_role` | `""` | 17–20 digit Role ID | Optional Discord Role ID to mention on webhook alerts (only this role can be pinged). |

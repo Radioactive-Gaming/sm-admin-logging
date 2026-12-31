@@ -1,5 +1,15 @@
 # Change Log
 
+## v2.1.4 - 2026-12-31
+
+### Added
+
+- **Explicit Discord Toggle (`sm_al_discord_enabled`):** Added `sm_al_discord_enabled` (default `0` = flat-file `LYYYYMMDD.log` mode only; `1` = send direct Discord webhook embeds via `ripext`).
+
+### Fixed
+
+- **Optional `ripext` Extension Loading:** Marked `rip.ext` as optional in `rg_discord_webhook.inc` (`#undef REQUIRE_EXTENSIONS`) so `sm-admin-logging.smx` loads cleanly in flat-file mode when `rip.ext` is not installed.
+
 ## v2.1.3 - 2026-12-31
 
 ### Fixed

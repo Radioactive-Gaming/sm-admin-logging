@@ -32,7 +32,7 @@
  * consolidated daily log file (LYYYYMMDD.log), with optional console/RCON
  * logging, flag filtering, custom log subdirectories, and automated log rotation.
  *
- * @version     2.1.3
+ * @version     2.1.4
  * @copyright   Radioactive Gaming
  * License:     GPL-3.0-or-later
  */
@@ -67,7 +67,7 @@
 #define PLUGIN_DESCRIPTION      "Logs admin commands and actions to a consolidated daily file." /**< Plugin description string. */
 #define PLUGIN_NAME             "Admin logging" /**< Display name of the plugin. */
 #define PLUGIN_URL              "https://github.com" /**< Repository URL for plugin metadata. */
-#define PLUGIN_VERSION          "2.1.3" /**< Semantic version of the plugin. */
+#define PLUGIN_VERSION          "2.1.4" /**< Semantic version of the plugin. */
 
 /* Compile-time guard ensuring MAX_LOG_LINE_LENGTH can always hold the 24-byte
  * timestamp prefix, plugin tag, executor tag, MAX_SAFE_MESSAGE_LENGTH payload,
@@ -89,6 +89,7 @@ enum struct PluginRuntime
     bool keepMainLog;                            /**< Cached boolean state of sm_al_keep_main_log. */
     bool logConsole;                             /**< Cached boolean state of sm_al_log_console. */
     bool logMapChanges;                          /**< Cached boolean state of sm_al_log_map_changes. */
+    bool discordEnabled;                         /**< Cached boolean state of sm_al_discord_enabled. */
     int logActionDepth;                          /**< Current re-entrancy recursion depth inside OnLogAction. */
     int discordColor;                            /**< Cached decimal RGB embed color from sm_al_discord_color. */
     char discordWebhook[DISCORD_MAX_URL_LENGTH]; /**< Cached Discord webhook URL (empty = disabled). */
@@ -291,6 +292,7 @@ ConVar g_cvLogDir;          /**< Target directory relative to addons/sourcemod/ 
 ConVar g_cvLogMapChanges;   /**< Whether to log a map-start marker whenever a map loads. */
 ConVar g_cvMaxLogDays;      /**< Maximum retention age in days for daily admin log files. */
 ConVar g_cvMinFlags;        /**< Minimum admin flag letters required to log a player's actions. */
+ConVar g_cvDiscordEnabled;  /**< Whether direct Discord webhook alerts via ripext are enabled (1 = Yes, 0 = No). */
 ConVar g_cvDiscordWebhook;  /**< Optional Discord webhook URL for real-time admin log embeds. */
 ConVar g_cvDiscordColor;    /**< Decimal RGB embed accent color for Discord notifications. */
 ConVar g_cvDiscordPingRole; /**< Optional Discord Role ID permitted to be pinged in notifications. */
@@ -404,6 +406,17 @@ public void OnPluginStart()
         FCVAR_NONE
     );
 
+    g_cvDiscordEnabled = CreateConVar(
+        "sm_al_discord_enabled",
+        "0",
+        "Whether to directly send admin action alerts to Discord using ripext (1 = Yes, 0 = Flat-file only).",
+        FCVAR_NONE,
+        true,
+        0.0,
+        true,
+        1.0
+    );
+
     g_cvDiscordWebhook = CreateConVar(
         "sm_al_discord_webhook",
         "",
@@ -433,6 +446,7 @@ public void OnPluginStart()
     g_Runtime.keepMainLog        = g_cvKeepMainLog.BoolValue;
     g_Runtime.logConsole         = g_cvLogConsole.BoolValue;
     g_Runtime.logMapChanges      = g_cvLogMapChanges.BoolValue;
+    g_Runtime.discordEnabled     = g_cvDiscordEnabled.BoolValue;
     g_Runtime.discordColor       = g_cvDiscordColor.IntValue;
     g_ErrorQueue.Init(MAX_DEFERRED_ERRORS, MAX_DEFERRED_ERROR_LEN);
     g_PluginState.ignoredPlugins = new StringMap();
@@ -455,6 +469,7 @@ public void OnPluginStart()
     g_cvLogMapChanges.AddChangeHook(OnConVarChanged);
     g_cvMaxLogDays.AddChangeHook(OnConVarChanged);
     g_cvMinFlags.AddChangeHook(OnConVarChanged);
+    g_cvDiscordEnabled.AddChangeHook(OnConVarChanged);
     g_cvDiscordWebhook.AddChangeHook(OnConVarChanged);
     g_cvDiscordColor.AddChangeHook(OnConVarChanged);
     g_cvDiscordPingRole.AddChangeHook(OnConVarChanged);
@@ -720,6 +735,12 @@ public void OnConVarChanged(ConVar convar, const char[] oldValue, const char[] n
     {
         /* Pass deferred error queue and flush safely if outside OnLogAction */
         g_PluginState.UpdateIgnoredPlugins(g_cvIgnorePlugins, g_ErrorQueue.entries);
+        g_ErrorQueue.Flush(g_Runtime.logActionDepth);
+    }
+    else if (convar == g_cvDiscordEnabled)
+    {
+        g_Runtime.discordEnabled = convar.BoolValue;
+        UpdateDiscordWebhook(g_cvDiscordWebhook);
         g_ErrorQueue.Flush(g_Runtime.logActionDepth);
     }
     else if (convar == g_cvDiscordWebhook)
@@ -1015,7 +1036,7 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
             RG_Utf8_TrimIncomplete(payload, 0, sizeof(payload) - 1);
         }
 
-        if (g_Runtime.discordWebhook[0] != '\0')
+        if (g_Runtime.discordEnabled && g_Runtime.discordWebhook[0] != '\0' && Discord_IsExtensionAvailable())
         {
             SendAdminLogDiscordWebhook(safeLogtag, executorField, targetField, hasTarget, safeMessage);
         }
@@ -1031,7 +1052,7 @@ bool WriteAdminLog(const char[] logtag, int client, int target, const char[] mes
         RG_Utf8_TrimIncomplete(payload, 0, sizeof(payload) - 1);
     }
 
-    if (g_Runtime.discordWebhook[0] != '\0')
+    if (g_Runtime.discordEnabled && g_Runtime.discordWebhook[0] != '\0' && Discord_IsExtensionAvailable())
     {
         SendAdminLogDiscordWebhook(safeLogtag, executorField, targetField, hasTarget, safeMessage);
     }
@@ -1098,9 +1119,16 @@ void UpdateDiscordWebhook(ConVar cvWebhook)
     cvWebhook.GetString(rawUrl, sizeof(rawUrl));
     TrimString(rawUrl);
 
-    if (rawUrl[0] == '\0')
+    if (!g_Runtime.discordEnabled || rawUrl[0] == '\0')
     {
         g_Runtime.discordWebhook[0] = '\0';
+        return;
+    }
+
+    if (!Discord_IsExtensionAvailable())
+    {
+        g_Runtime.discordWebhook[0] = '\0';
+        ReportLogErrorSafe("sm_al_discord_enabled is 1, but optional extension 'rip.ext' is not loaded; disabling Discord webhook notifications.");
         return;
     }
 
