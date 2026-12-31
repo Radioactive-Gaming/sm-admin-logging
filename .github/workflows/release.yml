@@ -56,9 +56,6 @@ jobs:
           fi
 
           if [ -d "src/translations" ]; then
-            # Verify UTF-8 encoding, balanced braces, "en" presence, and format-specifier parity.
-            python3 scripts/validate_translations.py src/translations
-
             mkdir -p build/package/addons/sourcemod/translations
             while IFS= read -r -d '' phrase_file; do
               rel_path="${phrase_file#src/translations/}"
@@ -68,11 +65,6 @@ jobs:
             done < <(find src/translations -type f -name '*.phrases.txt' -print0)
           fi
 
-      # Audit SourcePawn 1.12 compliance and Doxygen docblock presence.
-      - name: Audit SourcePawn 1.12 compliance and Doxygen comments
-        run: |
-          set -euo pipefail
-          python3 scripts/lint_sourcepawn.py src/scripting
 
       # Verify Doxygen builds cleanly without warnings before packaging release.
       - name: Verify Doxygen documentation

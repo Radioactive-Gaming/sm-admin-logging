@@ -37,7 +37,7 @@ Admin Logging is a lightweight SourceMod plugin that captures every admin comman
 
 | ConVar | Default | Accepted Values | What It Does |
 | :--- | :--- | :--- | :--- |
-| `sm_al_version` | `2.1.1` | Read-only | Shows the running version of Admin Logging. |
+| `sm_al_version` | `2.1.2` | Read-only | Shows the running version of Admin Logging. |
 | `sm_al_keep_main_log` | `0` | `0` or `1` | Also write admin actions to the standard SourceMod log (`1` = Yes, `0` = No). |
 | `sm_al_max_days` | `30` | `0` – `365` | Delete `LYYYYMMDD.log` files older than this many days on startup and midnight rollover (`0` = Keep forever). |
 | `sm_al_log_console` | `1` | `0` or `1` | Include console and RCON admin actions (`1` = Yes, `0` = No). |
@@ -80,9 +80,6 @@ L 12/07/2026 - 23:18:45: [basecommands.smx] [CONSOLE] "Console<0><Console><Conso
    ```
 2. Or run each check manually:
    ```bash
-   # Check SourcePawn 1.12 syntax and documentation comments (Python 3.13+)
-   python3 scripts/lint_sourcepawn.py src/scripting
-
    # Compile with the 64-bit SourcePawn compiler (warnings treated as errors)
    /path/to/sourcemod/scripting/spcomp64 src/scripting/sm-admin-logging.sp -isrc/scripting/include -i/path/to/sourcemod/scripting/include --require-semicolons -O2 -E -o sm-admin-logging.smx
 

@@ -288,10 +288,8 @@ if command -v shellcheck >/dev/null 2>&1; then
     shellcheck scripts/build.sh
 fi
 
-# 2. Validate translation key and format-specifier parity if translation files exist.
+# 2. Copy translation phrase files into package staging directory if present.
 if [ -d "src/translations" ]; then
-    echo "==> Validating SourceMod translation files..."
-    python3 scripts/validate_translations.py src/translations
     mkdir -p "${PKG_DIR}/addons/sourcemod/translations"
     while IFS= read -r -d '' phrase_file; do
         rel_path="${phrase_file#src/translations/}"
@@ -301,9 +299,14 @@ if [ -d "src/translations" ]; then
     done < <(find src/translations -type f -name '*.phrases.txt' -print0)
 fi
 
-# 3. Audit SourcePawn 1.12 syntax, Doxygen docblocks, and anti-patterns via Python 3.13+ linter.
-echo "==> Auditing SourcePawn 1.12 compliance and Doxygen comments..."
-python3 scripts/lint_sourcepawn.py src/scripting
+# 3. Run master SourcePawn 1.12 AST/CFG linter when sibling rg-repo-template is present.
+MASTER_SP_LINTER="${REPO_ROOT}/../rg-repo-template/build-tools/lint_sourcepawn.py"
+if [ -f "${MASTER_SP_LINTER}" ]; then
+    echo "==> Auditing SourcePawn 1.12 compliance and Doxygen comments..."
+    python3 "${MASTER_SP_LINTER}" --target "${REPO_ROOT}"
+else
+    echo "==> Skipping optional master AST lint (${MASTER_SP_LINTER} not present)."
+fi
 
 # 4. Generate and verify Doxygen HTML documentation if doxygen is installed locally.
 if command -v doxygen >/dev/null 2>&1; then

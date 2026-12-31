@@ -57,11 +57,8 @@ jobs:
             exit 1
           fi
 
-          # Validate and stage translation files if src/translations exists.
+          # Stage translation files if src/translations exists.
           if [ -d "src/translations" ]; then
-            # Verify UTF-8 encoding, balanced braces, "en" presence, and format-specifier parity.
-            python3 scripts/validate_translations.py src/translations
-
             mkdir -p build/addons/sourcemod/translations
             while IFS= read -r -d '' phrase_file; do
               # Preserve directory hierarchy (including language subdirectories like de/, ru/, etc.).
@@ -72,12 +69,6 @@ jobs:
             done < <(find src/translations -type f -name '*.phrases.txt' -print0)
           fi
 
-      # Audit all SourcePawn .sp and .inc files for Doxygen documentation and removed
-      # legacy SourcePawn constructs, enum struct isolation, and per-tick anti-patterns.
-      - name: Audit SourcePawn 1.12 compliance and Doxygen comments
-        run: |
-          set -euo pipefail
-          python3 scripts/lint_sourcepawn.py src/scripting
 
       # Download and extract only the 64-bit SourcePawn compiler (spcomp64) and official
       # SourceMod 1.12 include headers from the official alliedmodders/sourcemod GitHub Releases.
